@@ -116,6 +116,9 @@ shots|run)
 		[ -f "$ROOT/run/$out" ] || { echo "no results written; see $RESULTS/$stamp-$variant.log"; exit 1; }
 		echo "chunks in the save before=$before after=$after" >> "$RESULTS/$stamp-$variant.env.txt"
 		[ "$before" = "$after" ] || echo "WARNING: $((after - before)) chunks were generated during the run"
+		# A run is no good when the window lost focus or the display stopped pacing the game: fly it again.
+		state=$(python3 -I "$ROOT/bench/check_run.py" "$ROOT/run/$out")
+		[ "$state" = clean ] || echo "WARNING: disturbed run, fly it again: $state"
 		echo "$ROOT/run/$out"
 	else
 		grep "BENCH SHOTS DONE" "$RESULTS/$stamp-$variant.log"
