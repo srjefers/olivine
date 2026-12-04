@@ -11,6 +11,7 @@ The same in every phase.
 - **Settings.** Vulkan backend, 2560 × 1600 window, render distance 12, simulation distance 8, Fancy preset (Improved Fog on, Improved Transparency off), vsync off, no frame limit, 4 GB heap, only Fabric API installed.
 - **Recorded per frame.** Frame time, LOD time on the render thread, LOD GPU time (Metal timestamps, read without waiting), RAM, Metal allocated bytes, disk bytes.
 - **Reported.** Median, p99 and maximum frame time; hitches (frames over twice the median); peak RAM and VRAM. Three runs, the middle one counts, next to a baseline with the renderer off.
+- **Phase 0 notes.** The route is one circle of radius 640 around the origin at y 160, 144 s per lap. On the dev Mac these settings do not free the frame rate: the display holds the game at 120 frames per second (the submit waits for the window's next drawable), and the three baseline runs differ by 0.23 ms in median frame time, so frame time cannot show an added cost of 0.2 ms. The driver therefore also records, per frame, the CPU time the render thread used, the wait for the next drawable, and the GPU time of all the frame's command buffers. A run is flown again when the game window loses focus or the display stops pacing the game, which then runs at 200 to 300 frames per second for a while. CPU time per frame is about 0.1 ms higher on battery than on mains power.
 
 ## Phase 0: foundations and the Metal experiment (M)
 
@@ -24,6 +25,14 @@ The same in every phase.
 **It is abandoned when** three weeks of spare time go by without a pass, or the added cost is over the interop budget in DESIGN.md. Route 3 is then put to you (open decision 3). If you reject it, or it fails too, the project moves to plan B before any other phase.
 
 Also recorded: which MoltenVK export path worked, and what route 3 and the plan B baseline cost.
+
+**Result, 2026-12-04.** Route 1 meets each written criterion on the dev Mac. The box shows in the game's frame and is hidden and hides as required at the four viewpoints. There is no full-frame copy, no `waitUntilCompleted` and no extra submit. Median frame time is 8.265 ms against 8.245 ms for the baseline, with 0 hitches in the middle run of each. Measured directly, route 1 adds 0.02 ms on the render thread and about 0.1 ms of GPU time per frame. Three things are left to your judgement:
+
+- The frame-time criterion could not tell a pass from a fail (see the benchmark's phase 0 notes); the direct measures stand in for it.
+- Hitches are too few to compare: 1 in the baseline's three runs, 2 in route 1's, and 10 in the twelve runs that draw with Metal against 4 in the fifteen that do not. All are single frames of 16.5 to 21.4 ms.
+- With route 1 a screenshot taken the way the game's screenshot key takes it saves the LOD alone. Route 3 and plan B do not have this.
+
+The export path that worked is `vkExportMetalObjectsEXT` found with `vkGetInstanceProcAddr`. Route 3 and plan B costs, and the cost per draw, are in DESIGN.md, section 3.
 
 ## Phases 1 to 7
 
@@ -66,7 +75,7 @@ The plan follows the recommended option until you say otherwise.
 |---|---|---|---|
 | 1 | Where LODs come from | (a) Only chunks the client has loaded. (b) Also import chunks already saved in a single-player world. (c) Also generate unexplored terrain | (a) for 1.0: the same on servers, no world generation cost, never touches the save. (b) first after 1.0. (c) stays out: world generation is the heaviest work in the game. The price is an empty horizon in a new world until you explore |
 | 2 | Test hardware | | **Decided 2026-12-04:** only the M4 Max. A base M1 with 16 GB stays the design target, untested; players' reports tell how slower Macs do |
-| 3 | Does route 3 (one full-screen composite draw, no CPU sync) satisfy "no full-frame copies"? | Yes, inside the same budget; no, go to plan B | Keep the rule as written. Route 3 only as a fallback, by your decision after the phase 0 numbers |
+| 3 | Does route 3 (one full-screen composite draw, no CPU sync) satisfy "no full-frame copies"? | Yes, inside the same budget; no, go to plan B | Keep the rule as written. Route 3 only as a fallback, by your decision after the phase 0 numbers. Phase 0: route 3 costs 0.02 ms on the render thread, about 0.12 ms of GPU time and 33 MB, close to route 1, and leaves the game's screenshots as they are |
 | 4 | Minimum macOS | 14, 15 or 26 | The oldest version that can be tested; a CI image does not set it. Mojang asks for 12 and recommends 14 |
 | 5 | Native library language | Objective-C++ or Swift | Objective-C++: plain C entry points for JNI, one compiler call |
 | 6 | Improved Fog off (route 1 needs it on) | Inactive with a message; or route 3 later | Inactive with a message for 1.0 |
