@@ -23,6 +23,10 @@ final class FrameLog {
 	private final long[] acquireNs;
 	private final long[] submitNs;
 	private final long[] presentNs;
+	private final long[] queueSubmitNs;
+	private final long[] awaitNs;
+	private final long[] renderCpuNs;
+	private final long[] drawableWaitNs;
 	private final int[] tick;
 	private final byte[] focused;
 	private int count;
@@ -38,12 +42,16 @@ final class FrameLog {
 		this.acquireNs = new long[capacity];
 		this.submitNs = new long[capacity];
 		this.presentNs = new long[capacity];
+		this.queueSubmitNs = new long[capacity];
+		this.awaitNs = new long[capacity];
+		this.renderCpuNs = new long[capacity];
+		this.drawableWaitNs = new long[capacity];
 		this.tick = new int[capacity];
 		this.focused = new byte[capacity];
 	}
 
 	void add(long tNs, int tickIndex, long frame, long lodCpu, long footprint, long metal, boolean windowFocused,
-		long acquire, long submit, long present) {
+		long acquire, long submit, long present, long queueSubmit, long await, long renderCpu, long drawableWait) {
 		if (this.count == this.capacity) {
 			this.overflow = true;
 			return;
@@ -58,6 +66,10 @@ final class FrameLog {
 		this.acquireNs[i] = acquire;
 		this.submitNs[i] = submit;
 		this.presentNs[i] = present;
+		this.queueSubmitNs[i] = queueSubmit;
+		this.awaitNs[i] = await;
+		this.renderCpuNs[i] = renderCpu;
+		this.drawableWaitNs[i] = drawableWait;
 		this.focused[i] = (byte) (windowFocused ? 1 : 0);
 	}
 
@@ -79,7 +91,7 @@ final class FrameLog {
 			}
 			w.write("# frames=" + this.count + " overflow=" + this.overflow);
 			w.newLine();
-			w.write("frame,t_ns,tick,frame_ns,lod_cpu_ns,lod_gpu_ns,footprint_bytes,metal_bytes,disk_bytes,focused,acquire_ns,submit_ns,present_ns,gpu_all_ns");
+			w.write("frame,t_ns,tick,frame_ns,lod_cpu_ns,lod_gpu_ns,footprint_bytes,metal_bytes,disk_bytes,focused,acquire_ns,submit_ns,present_ns,gpu_all_ns,queue_submit_ns,await_ns,render_cpu_ns,drawable_wait_ns");
 			w.newLine();
 			StringBuilder sb = new StringBuilder(128);
 			for (int i = 0; i < this.count; i++) {
@@ -97,7 +109,11 @@ final class FrameLog {
 					.append(this.acquireNs[i]).append(',')
 					.append(this.submitNs[i]).append(',')
 					.append(this.presentNs[i]).append(',')
-					.append(queueGpuNs != null && i < queueGpuNs.length ? queueGpuNs[i] : -1L);
+					.append(queueGpuNs != null && i < queueGpuNs.length ? queueGpuNs[i] : -1L).append(',')
+					.append(this.queueSubmitNs[i]).append(',')
+					.append(this.awaitNs[i]).append(',')
+					.append(this.renderCpuNs[i]).append(',')
+					.append(this.drawableWaitNs[i]);
 				w.write(sb.toString());
 				w.newLine();
 			}

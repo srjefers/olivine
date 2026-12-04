@@ -5,7 +5,8 @@
 	"client": [
 		"FrontendGpuDeviceAccessor",
 		"LevelRendererMixin",
-		"MinecraftMixin"
+		"MinecraftMixin",
+		"VulkanCommandEncoderMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

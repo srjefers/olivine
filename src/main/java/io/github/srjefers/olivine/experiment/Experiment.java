@@ -2,11 +2,15 @@ package io.github.srjefers.olivine.experiment;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
@@ -27,6 +31,7 @@ import java.util.Map;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderPassRenderContext;
 import net.minecraft.client.renderer.BindGroupLayouts;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.resources.Identifier;
@@ -53,7 +58,9 @@ public final class Experiment {
 		 * Route 3: a Metal pass into two textures of our own, then one
 		 * full-screen draw in the game's main pass that merges them by depth.
 		 */
-		ROUTE3;
+		ROUTE3,
+		/** Plan B: the mesh drawn by the game's own render pass, after opaque terrain. */
+		PLANB;
 
 		boolean usesMetalPass() {
 			return this == ROUTE1 || this == ROUTE3;
@@ -81,6 +88,20 @@ public final class Experiment {
 			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
 			.withDepthStencilState(DepthStencilState.DEFAULT)
 			.withColorTargetState(ColorTargetState.DEFAULT)
+			.build();
+
+		// Plan B draws the mesh with the game's own position-and-colour shaders.
+		static final RenderPipeline MESH = RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
+			.withLocation(Identifier.fromNamespaceAndPath(Olivine.MOD_ID, "pipeline/phase0_mesh"))
+			.withBindGroupLayout(BindGroupLayouts.PROJECTION)
+			.withBindGroupLayout(BindGroupLayouts.DYNAMIC_TRANSFORMS)
+			.withVertexShader("core/position_color")
+			.withFragmentShader("core/position_color")
+			.withVertexBinding(0, DefaultVertexFormat.POSITION_COLOR)
+			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+			.withDepthStencilState(DepthStencilState.DEFAULT)
+			.withColorTargetState(ColorTargetState.DEFAULT)
+			.withCull(true)
 			.build();
 	}
 
@@ -111,6 +132,11 @@ public final class Experiment {
 	private static long mtlOwnColor;
 	private static long mtlOwnDepth;
 	private static boolean ownDrawnThisFrame;
+
+	// Plan B's copy of the mesh in the game's buffers.
+	private static TestMesh gameMesh;
+	private static GpuBuffer gameVertices;
+	private static GpuBuffer gameIndices;
 
 	private static final Matrix4f matrix = new Matrix4f();
 	private static final float[] matrixValues = new float[16];
@@ -148,7 +174,7 @@ public final class Experiment {
 			}
 			return times;
 		};
-		if (MODE == Mode.ROUTE3) {
+		if (MODE == Mode.ROUTE3 || MODE == Mode.PLANB) {
 			LevelRenderEvents.AFTER_OPAQUE_TERRAIN.register(Experiment::afterOpaqueTerrain);
 		}
 	}
@@ -206,6 +232,27 @@ public final class Experiment {
 				pass.setUniform("InDepthSampler", ownDepthView, nearest);
 				pass.setPipeline(RenderSystem.getCompiledPipeline(Pipelines.COMPOSITE, pass.activeSubpass()));
 				pass.draw(3, 1, 0, 0);
+			} else if (MODE == Mode.PLANB) {
+				if (gameMesh == null) {
+					gameMesh = TestMesh.build();
+					GpuDevice device = RenderSystem.getDevice();
+					gameVertices = device.createBuffer(() -> "Olivine test mesh vertices", GpuBuffer.USAGE_VERTEX, gameMesh.vertices);
+					gameIndices = device.createBuffer(() -> "Olivine test mesh indices", GpuBuffer.USAGE_INDEX, gameMesh.indices);
+				}
+				fillMatrix(event.levelState().cameraRenderState, false);
+				GpuBufferSlice transforms = RenderSystem.getDynamicUniforms().writeTransform(matrix);
+				RenderSystem.bindDefaultUniforms(pass);
+				pass.setPipeline(RenderSystem.getCompiledPipeline(Pipelines.MESH, pass.activeSubpass()));
+				pass.setUniform("DynamicTransforms", transforms);
+				pass.setVertexBuffer(0, gameVertices.slice());
+				pass.setIndexBuffer(gameIndices, IndexType.INT);
+				for (int i = 0; i < DRAWS; i++) {
+					int first = gameMesh.firstQuad(i, DRAWS);
+					int end = gameMesh.firstQuad(i + 1, DRAWS);
+					if (end > first) {
+						pass.drawIndexed((end - first) * 6, 1, first * 6, 0, 0);
+					}
+				}
 			}
 		} finally {
 			FrameHooks.addLodCpuNs(System.nanoTime() - start);
@@ -221,7 +268,7 @@ public final class Experiment {
 	 * with the game's own, and the clip-space Y is negated: the game draws
 	 * with OpenGL's clip space into Vulkan images, which leaves its picture
 	 * upside down in memory, and a Metal pass must land the same way round.
-	 * Without it only the model-view part is filled in.
+	 * For the game's own shaders only the model-view part is needed.
 	 */
 	private static void fillMatrix(CameraRenderState camera, boolean forMetal) {
 		if (forMetal) {
@@ -340,7 +387,11 @@ public final class Experiment {
 		}
 		if (QUEUE_TIMER) {
 			int wrapped = MetalNative.startQueueTimer(opened.mtlQueue, GPU_TIME_CAPACITY);
-			queueTimerReport = "on, " + wrapped + " of 3 factory methods wrapped";
+			boolean drawables = MetalNative.startDrawableTimer();
+			queueTimerReport = "on, " + wrapped + " of 3 factory methods wrapped, drawable wait " + (drawables ? "timed" : "not timed");
+			if (drawables) {
+				BenchDriver.drawableWaitNs = MetalNative::takeDrawableWaitNs;
+			}
 			BenchDriver.frameIndexSink = MetalNative::setTimerFrame;
 			Olivine.LOG.info("Benchmark GPU timer: {}", queueTimerReport);
 		}
@@ -403,6 +454,7 @@ public final class Experiment {
 			case "probe" -> Mode.PROBE;
 			case "route1" -> Mode.ROUTE1;
 			case "route3" -> Mode.ROUTE3;
+			case "planb" -> Mode.PLANB;
 			default -> Mode.NONE;
 		};
 	}

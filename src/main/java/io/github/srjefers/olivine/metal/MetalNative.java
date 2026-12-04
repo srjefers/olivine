@@ -54,6 +54,15 @@ public final class MetalNative {
 	 */
 	public static native int startQueueTimer(long queue, int capacity);
 
+	/**
+	 * Benchmark only. Starts timing every call that asks a window layer for
+	 * its next drawable, which blocks while the display has none free.
+	 */
+	public static native boolean startDrawableTimer();
+
+	/** Benchmark only. Nanoseconds spent in those calls since the last time this was asked. */
+	public static native long takeDrawableWaitNs();
+
 	/** Benchmark only. Command buffers made from now on count towards this recorded frame; -1 stops counting. */
 	public static native void setTimerFrame(int frameIndex);
 

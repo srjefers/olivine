@@ -9,6 +9,7 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
 #import <objc/runtime.h>
 
 #include <jni.h>
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <time.h>
 
 namespace {
 
@@ -178,9 +180,46 @@ bool wrapFactory(Class queueClass, SEL selector, bool takesDescriptor) {
     return true;
 }
 
+// Benchmark only: the time spent asking a window layer for its next drawable.
+// The call blocks while the display has no drawable free, and MoltenVK makes
+// it inside the game's submit, so this is the part of the submit that waits.
+std::atomic<int64_t> gDrawableWaitNs{0};
+
+bool wrapNextDrawable() {
+    Class layerClass = [CAMetalLayer class];
+    SEL selector = @selector(nextDrawable);
+    Method method = class_getInstanceMethod(layerClass, selector);
+    if (method == nullptr) {
+        return false;
+    }
+    typedef id (*NextDrawable)(id, SEL);
+    NextDrawable original = reinterpret_cast<NextDrawable>(method_getImplementation(method));
+    IMP replacement = imp_implementationWithBlock(^id(id self) {
+        const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        id drawable = original(self, selector);
+        gDrawableWaitNs.fetch_add(static_cast<int64_t>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start),
+                                  std::memory_order_relaxed);
+        return drawable;
+    });
+    method_setImplementation(method, replacement);
+    return true;
+}
+
 }  // namespace
 
 extern "C" {
+
+JNIEXPORT jboolean JNICALL Java_io_github_srjefers_olivine_metal_MetalNative_startDrawableTimer(JNIEnv*, jclass) {
+    static bool wrapped = false;
+    if (!wrapped) {
+        wrapped = wrapNextDrawable();
+    }
+    return wrapped ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_MetalNative_takeDrawableWaitNs(JNIEnv*, jclass) {
+    return static_cast<jlong>(gDrawableWaitNs.exchange(0, std::memory_order_relaxed));
+}
 
 // Benchmark only. Starts timing every command buffer made on this queue.
 // Returns how many of the queue's three factory methods were wrapped, or -1.

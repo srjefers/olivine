@@ -64,10 +64,17 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	public static volatile Supplier<long[]> queueGpuNsByFrame = () -> null;
 	/** Set by the renderer: told the index of the recorded frame being drawn, or -1 when none is. */
 	public static volatile IntConsumer frameIndexSink = index -> { };
+	/**
+	 * Set by the renderer: nanoseconds the frame that just ended spent waiting
+	 * for the window's next drawable, or -1 when nothing measures it.
+	 */
+	public static volatile LongSupplier drawableWaitNs = () -> -1L;
 	/** Set by the renderer: extra header lines for the CSV. */
 	public static volatile Supplier<Map<String, String>> rendererInfo = Map::of;
 
 	private final ProcessMemory memory = new ProcessMemory();
+	private final ThreadClock renderThreadClock = new ThreadClock();
+	private long lastRenderCpuNs;
 	private final FrameLog log = BenchConfig.MODE == BenchConfig.Mode.RUN ? new FrameLog(LOG_CAPACITY) : null;
 
 	private Phase phase = Phase.BOOT;
@@ -111,6 +118,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	@Override
 	public void onFrameEnd(long nowNs) {
 		long lodCpu = FrameHooks.takeLodCpuNs();
+		// This runs on the render thread, so the difference is the CPU time that thread used in the frame.
+		long renderCpuNow = this.renderThreadClock.nowNs();
+		long renderCpu = renderCpuNow - this.lastRenderCpuNs;
+		this.lastRenderCpuNs = renderCpuNow;
+		long drawableWait = drawableWaitNs.getAsLong();
 		if (this.phase == Phase.FLY) {
 			Minecraft mc = Minecraft.getInstance();
 			this.log.add(
@@ -123,7 +135,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 				mc.getWindow().isFocused(),
 				FrameHooks.acquireNs,
 				FrameHooks.submitNs,
-				FrameHooks.presentNs);
+				FrameHooks.presentNs,
+				FrameHooks.queueSubmitNs,
+				FrameHooks.awaitNs,
+				renderCpu,
+				drawableWait);
 			frameIndexSink.accept(this.log.count());
 		}
 		this.lastFrameNs = nowNs;

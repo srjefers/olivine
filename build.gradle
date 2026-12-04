@@ -49,7 +49,7 @@ tasks.register('compileNative', Exec) {
 	// The minimum macOS is provisional: open decision 4 in docs/PLAN.md.
 	commandLine 'xcrun', 'clang++', '-std=c++17', '-fobjc-arc', '-O2', '-Wall', '-Wextra',
 		'-arch', 'arm64', '-mmacosx-version-min=14.0', '-dynamiclib',
-		'-framework', 'Metal', '-framework', 'Foundation',
+		'-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'Foundation',
 		"-I${javaHome}/include", "-I${javaHome}/include/darwin",
 		'-o', nativeLibrary.get().asFile.path, source.path
 }

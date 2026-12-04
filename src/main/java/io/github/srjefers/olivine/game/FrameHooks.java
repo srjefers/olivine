@@ -28,6 +28,12 @@ public final class FrameHooks {
 	public static long acquireNs;
 	public static long submitNs;
 	public static long presentNs;
+	/**
+	 * The two parts of the submit on the Vulkan backend: handing the commands
+	 * to the driver, and waiting for an earlier frame to finish on the GPU.
+	 */
+	public static long queueSubmitNs;
+	public static long awaitNs;
 
 	private FrameHooks() { }
 
@@ -67,5 +73,7 @@ public final class FrameHooks {
 		acquireNs = 0L;
 		submitNs = 0L;
 		presentNs = 0L;
+		queueSubmitNs = 0L;
+		awaitNs = 0L;
 	}
 }
