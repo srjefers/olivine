@@ -1,0 +1,51 @@
+package io.github.srjefers.olivine.bench;
+
+/**
+ * Settings of the development benchmark driver, read from system properties.
+ *
+ * <p>The driver is off unless {@code olivine.bench.mode} is set. It is a
+ * development tool; players never see it.
+ */
+public final class BenchConfig {
+	public enum Mode {
+		/** Driver off. */
+		NONE,
+		/** Write the benchmark's game options and quit. */
+		PREPARE,
+		/** Create the test world and generate the chunks the route needs. */
+		GENERATE,
+		/** Fly the route and record every frame. */
+		RUN,
+		/** Take one screenshot at each fixed viewpoint. */
+		SHOTS
+	}
+
+	public static final Mode MODE = parseMode(System.getProperty("olivine.bench.mode", "none"));
+	/** A label written to the CSV, such as "baseline" or "route1". */
+	public static final String VARIANT = System.getProperty("olivine.bench.variant", "baseline");
+	/** Folder name of the test world under saves/. */
+	public static final String WORLD = System.getProperty("olivine.bench.world", "olivine-bench");
+	/** Where RUN writes its CSV, relative to the game directory. */
+	public static final String OUT = System.getProperty("olivine.bench.out", "bench/results/run.csv");
+	/** Extra camera poses, "name,x,y,z,yaw,pitch" separated by ';'. Empty means the fixed viewpoints. */
+	public static final String POSES = System.getProperty("olivine.bench.poses", "");
+	/** In GENERATE, skip the route and only visit the poses. Used while choosing the route. */
+	public static final boolean SKIP_ROUTE = Boolean.getBoolean("olivine.bench.skipRoute");
+	/**
+	 * In GENERATE, open the existing world and only visit the poses, so a
+	 * viewpoint can be added without generating the route again.
+	 */
+	public static final boolean EXTEND = Boolean.getBoolean("olivine.bench.extend");
+
+	private BenchConfig() { }
+
+	private static Mode parseMode(String s) {
+		return switch (s.toLowerCase()) {
+			case "prepare" -> Mode.PREPARE;
+			case "generate" -> Mode.GENERATE;
+			case "run" -> Mode.RUN;
+			case "shots" -> Mode.SHOTS;
+			default -> Mode.NONE;
+		};
+	}
+}

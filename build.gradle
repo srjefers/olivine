@@ -12,6 +12,21 @@ loom {
 			sourceSet sourceSets.main
 		}
 	}
+
+	runs {
+		client {
+			// The benchmark's heap and window: 1280 x 800 points is 2560 x 1600 pixels on a Retina display.
+			vmArg "-Xmx4G"
+			vmArg "--enable-native-access=ALL-UNNAMED"
+			programArgs "--username", "OlivineDev", "--width", "1280", "--height", "800"
+			// Hand -Polivine.x=y from the Gradle command line to the game as -Dolivine.x=y.
+			project.properties.each { key, value ->
+				if (key.startsWith("olivine.")) {
+					property(key, value.toString())
+				}
+			}
+		}
+	}
 }
 
 dependencies {
