@@ -8,10 +8,10 @@ package io.github.srjefers.olivine.bench;
 final class Viewpoints {
 	/** "name,x,y,z,yaw,pitch" separated by ';'. Positions are the player's feet. */
 	static final String SPEC =
-		// On the ground in a spruce forest, a hill to the left: trunks and leaves in front.
-		"terrain,544.5,64,-159.5,73.7,-8;"
-		// Under water, looking up through the surface.
-		+ "water,592.5,55,160.5,105.2,-15;"
+		// At the edge of a pond: a hill and spruce trees in front.
+		"terrain,576.5,64,-136.5,76.7,-12;"
+		// Just under the water surface, looking up through it.
+		+ "water,592.5,60.3,160.5,105.2,-20;"
 		// On the route, looking at the centre under and through the cloud layer.
 		+ "clouds,-640,160,0,-90,-8;"
 		// Above a forest, three animals nine blocks ahead.

@@ -3,6 +3,8 @@
 	"package": "io.github.srjefers.olivine.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
+		"FrontendGpuDeviceAccessor",
+		"LevelRendererMixin",
 		"MinecraftMixin"
 	],
 	"injectors": {

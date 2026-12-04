@@ -10,6 +10,9 @@ public final class FrameHooks {
 	/** Called once per presented frame, right after the game measures its own frame time. */
 	public interface FrameListener {
 		void onFrameEnd(long nowNs);
+
+		/** Called when the frame is fully recorded, right before the game submits it. */
+		default void onBeforeSubmit() { }
 	}
 
 	private static volatile FrameListener listener;
@@ -47,6 +50,13 @@ public final class FrameHooks {
 	/** True while something records frames, so the mixins know whether to time the game's calls. */
 	public static boolean timing() {
 		return listener != null;
+	}
+
+	public static void beforeSubmit() {
+		FrameListener l = listener;
+		if (l != null) {
+			l.onBeforeSubmit();
+		}
 	}
 
 	public static void frameEnd() {

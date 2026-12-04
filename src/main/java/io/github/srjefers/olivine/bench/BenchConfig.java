@@ -36,6 +36,12 @@ public final class BenchConfig {
 	 * viewpoint can be added without generating the route again.
 	 */
 	public static final boolean EXTEND = Boolean.getBoolean("olivine.bench.extend");
+	/**
+	 * In SHOTS, record the screenshot's copy during the tick, before the frame's
+	 * level is drawn, as the game's screenshot key does. The default copies at
+	 * the end of the frame.
+	 */
+	public static final boolean EARLY_SHOTS = Boolean.getBoolean("olivine.bench.earlyShots");
 
 	private BenchConfig() { }
 

@@ -52,6 +52,7 @@ abstract class MinecraftMixin {
 			original.call(encoder);
 			return;
 		}
+		FrameHooks.beforeSubmit();
 		long start = System.nanoTime();
 		try {
 			original.call(encoder);

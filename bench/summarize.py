@@ -46,6 +46,7 @@ def summarise(path):
     cpu = sorted(int(r["lod_cpu_ns"]) / 1e6 for r in rows)
     gpu = sorted(int(r["lod_gpu_ns"]) / 1e6 for r in rows if int(r["lod_gpu_ns"]) >= 0)
     metal = [int(r["metal_bytes"]) for r in rows if int(r["metal_bytes"]) >= 0]
+    gpu_all = sorted(int(r["gpu_all_ns"]) / 1e6 for r in rows if int(r.get("gpu_all_ns", -1)) >= 0)
     waits = {}
     for name in ("acquire", "submit", "present"):
         waits[name] = sorted(int(r.get(name + "_ns", 0)) / 1e6 for r in rows)
@@ -79,6 +80,12 @@ def summarise(path):
         "unfocused": sum(1 for r in rows if r["focused"] != "1"),
         "render_target": header.get("render_target", "?"),
         "java": header.get("java", "?"),
+        "gpu_all_median": statistics.median(gpu_all) if gpu_all else float("nan"),
+        "gpu_all_mean": statistics.fmean(gpu_all) if gpu_all else float("nan"),
+        "gpu_all_p99": percentile(gpu_all, 0.99),
+        "cpu_mean": statistics.fmean(cpu),
+        "gpu_mean": statistics.fmean(gpu) if gpu else float("nan"),
+        "work_mean": statistics.fmean(work),
         "present_mode": header.get("present_mode", "?"),
         "work_median": statistics.median(work),
         "work_p99": percentile(work, 0.99),
@@ -118,6 +125,17 @@ def main(paths):
         print(
             f"{s['variant']:<14} {s['work_median']:>7.3f} {s['work_p99']:>7.3f} {s['acquire_median']:>8.3f} "
             f"{s['submit_median']:>7.3f} {s['present_median']:>8.3f}  {s['fps_per_10s']}; {s['java']}; {s['present_mode']}"
+        )
+
+    print()
+    print("Direct cost per frame (ms). lod_cpu: Olivine's code on the render thread. lod_gpu: Olivine's own Metal pass.")
+    print("gpu_all: every command buffer of the frame on the game's queue, the game's own included.")
+    print(f"{'variant':<14} {'lod_cpu':>8} {'mean':>8} {'p99':>8} {'lod_gpu':>8} {'mean':>8} {'p99':>8} {'gpu_all':>8} {'mean':>8} {'p99':>8} {'work_mean':>9}")
+    for s in runs:
+        print(
+            f"{s['variant']:<14} {s['cpu_median']:>8.4f} {s['cpu_mean']:>8.4f} {s['cpu_p99']:>8.4f} "
+            f"{s['gpu_median']:>8.4f} {s['gpu_mean']:>8.4f} {s['gpu_p99']:>8.4f} "
+            f"{s['gpu_all_median']:>8.4f} {s['gpu_all_mean']:>8.4f} {s['gpu_all_p99']:>8.4f} {s['work_mean']:>9.4f}"
         )
 
     by_variant = {}

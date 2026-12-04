@@ -2,6 +2,7 @@ package io.github.srjefers.olivine;
 
 import io.github.srjefers.olivine.bench.BenchConfig;
 import io.github.srjefers.olivine.bench.BenchDriver;
+import io.github.srjefers.olivine.experiment.Experiment;
 import net.fabricmc.api.ClientModInitializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -13,9 +14,10 @@ public final class Olivine implements ClientModInitializer {
 
 	@Override
 	public void onInitializeClient() {
-		LOG.info("Olivine loaded. Nothing is drawn yet.");
+		LOG.info("Olivine loaded.");
 		if (BenchConfig.MODE != BenchConfig.Mode.NONE) {
 			BenchDriver.install();
 		}
+		Experiment.install();
 	}
 }

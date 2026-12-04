@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -59,6 +60,10 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	public static volatile LongSupplier metalBytes = () -> -1L;
 	/** Set by the renderer: GPU time of the LOD pass per recorded frame, or null. */
 	public static volatile Supplier<long[]> lodGpuNsByFrame = () -> null;
+	/** Set by the renderer: GPU time of all the command buffers of each recorded frame, or null. */
+	public static volatile Supplier<long[]> queueGpuNsByFrame = () -> null;
+	/** Set by the renderer: told the index of the recorded frame being drawn, or -1 when none is. */
+	public static volatile IntConsumer frameIndexSink = index -> { };
 	/** Set by the renderer: extra header lines for the CSV. */
 	public static volatile Supplier<Map<String, String>> rendererInfo = Map::of;
 
@@ -78,6 +83,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	private int flyTick;
 	private long flyStartNs;
+	/** The file name of a screenshot to take at the end of the current frame, or null. */
+	private String pendingShot;
 	private long lastFrameNs;
 
 	private BenchDriver() { }
@@ -117,8 +124,25 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 				FrameHooks.acquireNs,
 				FrameHooks.submitNs,
 				FrameHooks.presentNs);
+			frameIndexSink.accept(this.log.count());
 		}
 		this.lastFrameNs = nowNs;
+	}
+
+	/**
+	 * Screenshots are copied here, when the whole frame has been recorded, so
+	 * they show the frame as it is presented. A copy recorded earlier in the
+	 * frame, as the game's screenshot key does, runs before the game's main
+	 * pass but after a Metal pass committed for the same frame.
+	 */
+	@Override
+	public void onBeforeSubmit() {
+		String file = this.pendingShot;
+		if (file != null) {
+			this.pendingShot = null;
+			Minecraft mc = Minecraft.getInstance();
+			Screenshot.grab(mc.gameDirectory, file, mc.gameRenderer.mainRenderTarget(), 1, message -> { });
+		}
 	}
 
 	@Override
@@ -132,6 +156,10 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			case FLY -> this.fly(mc);
 			case SHOTS -> this.takeShots(mc);
 			case FINISHING -> {
+				// The last frames' GPU times arrive a little after the frames themselves.
+				if (this.phaseTicks == 20 && BenchConfig.MODE == BenchConfig.Mode.RUN && this.flyTick >= Route.TOTAL_TICKS) {
+					this.writeResults(mc);
+				}
 				if (this.phaseTicks > 40) {
 					this.to(Phase.DONE);
 					mc.stop();
@@ -285,7 +313,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 				Olivine.LOG.info("Stop {} ({}/{}) done after {} ticks, {} chunks missing",
 					stop.name(), this.stopIndex + 1, this.stops.size(), this.settleTicks, this.lastChunkCount);
 			}
-			if (stop.name().equals(Viewpoints.ENTITIES_VIEWPOINT) && BenchConfig.POSES.isBlank()) {
+			if (stop.name().equals(Viewpoints.ENTITIES_VIEWPOINT) && BenchConfig.POSES.isBlank() && !BenchConfig.EXTEND) {
 				this.runServerCommands(mc, Viewpoints.ENTITY_COMMANDS);
 			}
 			this.stopIndex++;
@@ -307,7 +335,12 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.afterSettleTicks++;
 		if (this.afterSettleTicks == 60) {
 			String file = BenchConfig.VARIANT + "-" + stop.name() + ".png";
-			Screenshot.grab(mc.gameDirectory, file, mc.gameRenderer.mainRenderTarget(), 1, message -> { });
+			if (BenchConfig.EARLY_SHOTS) {
+				// The way the game's own screenshot key does it: the copy is recorded before this frame's level is drawn.
+				Screenshot.grab(mc.gameDirectory, file, mc.gameRenderer.mainRenderTarget(), 1, message -> { });
+			} else {
+				this.pendingShot = file;
+			}
 			Olivine.LOG.info("Screenshot {} at {}", file, stop.pose());
 			// Ground heights at the camera and ten blocks ahead, for choosing viewpoints.
 			double yawRad = Math.toRadians(stop.pose().yaw());
@@ -390,6 +423,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			this.flyTick = 0;
 			this.flyStartNs = System.nanoTime();
 			this.to(Phase.FLY);
+			frameIndexSink.accept(0);
 		}
 	}
 
@@ -397,7 +431,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.flyTick++;
 		if (this.flyTick >= Route.TOTAL_TICKS) {
 			this.to(Phase.FINISHING);
-			this.writeResults(mc);
+			frameIndexSink.accept(-1);
 			return;
 		}
 		place(mc.player, Route.at(this.flyTick), false);
@@ -430,7 +464,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		header.putAll(rendererInfo.get());
 		Path out = mc.gameDirectory.toPath().resolve(BenchConfig.OUT);
 		try {
-			this.log.write(out, header, lodGpuNsByFrame.get(), 0L);
+			this.log.write(out, header, lodGpuNsByFrame.get(), queueGpuNsByFrame.get(), 0L);
 			Olivine.LOG.info("BENCH DONE: {} frames written to {}", this.log.count(), out);
 		} catch (Exception e) {
 			Olivine.LOG.error("BENCH FAILED: could not write " + out, e);
