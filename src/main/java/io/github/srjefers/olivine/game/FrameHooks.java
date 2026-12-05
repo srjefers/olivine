@@ -58,11 +58,14 @@ public final class FrameHooks {
 		return listener != null;
 	}
 
+	/** The frame is fully recorded; the game submits it next. */
 	public static void beforeSubmit() {
 		FrameListener l = listener;
 		if (l != null) {
 			l.onBeforeSubmit();
 		}
+		LateScreenshots.beforeSubmit();
+		MainPass.beforeSubmit();
 	}
 
 	public static void frameEnd() {
