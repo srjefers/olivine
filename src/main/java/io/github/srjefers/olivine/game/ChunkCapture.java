@@ -27,6 +27,9 @@ public final class ChunkCapture {
 	/** Chunks waiting here at most; beyond it the oldest are forgotten. */
 	private static final int MAX_WAITING = 8192;
 
+	/** For tests: a chunk is not copied before it has waited this many frames, so that copies happen when chunks unload. */
+	private static final int HOLD_FRAMES = Integer.getInteger("olivine.debug.captureHold", 0);
+
 	private static final class Waiting {
 		LevelChunk chunk;
 		int since;
@@ -45,6 +48,7 @@ public final class ChunkCapture {
 	public long copied;
 	public long copiedUnlit;
 	public long copiedAtUnload;
+	public long droppedAtUnload;
 	public long forgotten;
 	public long copyNs;
 	public long waitedFrames;
@@ -78,8 +82,15 @@ public final class ChunkCapture {
 		Waiting w = this.waiting.get(key);
 		if (w != null && w.chunk == chunk) {
 			this.waiting.remove(key);
-			this.copy(level, chunk, isLit(level, chunk.getPos()), 0);
-			this.copiedAtUnload++;
+			// The game has switched the chunk's light off by now. The light data itself is still there when the
+			// server has just taken the chunk away, and gone when the chunk fell out of range earlier, as after
+			// a teleport. So the copy asks for the light and is kept only if it found some: a copy without light
+			// would replace a good one from an earlier visit.
+			if (this.copy(level, chunk, true, this.frame - w.since, false)) {
+				this.copiedAtUnload++;
+			} else {
+				this.droppedAtUnload++;
+			}
 		}
 	}
 
@@ -92,8 +103,10 @@ public final class ChunkCapture {
 		}
 		long start = System.nanoTime();
 		long used = 0L;
+		int copiedBefore = (int) this.copied;
 		for (int n = this.order.size(); n > 0 && this.sinkHasRoom.getAsBoolean(); n--) {
-			if (used + this.typicalNs > BUDGET_NS) {
+			// The first copy of a frame is always made, so the capture cannot stall; further ones only while they fit.
+			if (used >= BUDGET_NS || (int) this.copied != copiedBefore && used + this.typicalNs > BUDGET_NS) {
 				break;
 			}
 			long key = this.order.dequeueLong();
@@ -101,11 +114,11 @@ public final class ChunkCapture {
 			if (w != null) {
 				boolean lit = isLit(level, w.chunk.getPos());
 				int waited = this.frame - w.since;
-				if (!lit && waited < MAX_WAIT_FRAMES) {
+				if (!lit && waited < MAX_WAIT_FRAMES || waited < HOLD_FRAMES) {
 					this.order.enqueue(key);
 				} else {
 					this.waiting.remove(key);
-					this.copy(level, w.chunk, lit, waited);
+					this.copy(level, w.chunk, lit, waited, true);
 				}
 			}
 			used = System.nanoTime() - start;
@@ -113,19 +126,25 @@ public final class ChunkCapture {
 		return System.nanoTime() - start;
 	}
 
-	private void copy(ClientLevel level, LevelChunk chunk, boolean lit, int waited) {
+	/** @return false when the copy came without light and was thrown away for that */
+	private boolean copy(ClientLevel level, LevelChunk chunk, boolean lit, int waited, boolean keepWithoutLight) {
 		long start = System.nanoTime();
 		ChunkSnapshot snapshot = ChunkSnapshot.take(level, chunk, lit, this.generation);
 		long ns = System.nanoTime() - start;
-		this.typicalNs += (ns - this.typicalNs) / 8;
+		// One slow copy, such as one a garbage collection lands on, must not pass for the usual cost.
+		this.typicalNs += (Math.min(ns, BUDGET_NS) - this.typicalNs) / 8;
 		this.copyNs += ns;
 		this.maxCopyNs = Math.max(this.maxCopyNs, ns);
+		if (!snapshot.lit && !keepWithoutLight) {
+			return false;
+		}
 		this.copied++;
 		this.waitedFrames += waited;
-		if (!lit) {
+		if (!snapshot.lit) {
 			this.copiedUnlit++;
 		}
 		this.sink.accept(snapshot);
+		return true;
 	}
 
 	private static boolean isLit(ClientLevel level, ChunkPos pos) {

@@ -68,8 +68,6 @@ public final class Lod {
 	private static final AtomicLong meshed = new AtomicLong();
 	private static final AtomicLong maxMeshNs = new AtomicLong();
 	private static final AtomicLong workerErrors = new AtomicLong();
-	/** Chunks that were marked as lit but came with no sky light data at all; should stay 0. */
-	private static final AtomicLong litWithoutData = new AtomicLong();
 
 	private static Workers<ChunkSnapshot> workers;
 	private static ChunkCapture capture;
@@ -183,11 +181,11 @@ public final class Lod {
 		QuadArena arena = renderer.arena();
 		long[] gpu = renderer.takeGpuTimes();
 		Olivine.LOG.info(
-			"LOD state: copied={} (unlit={} litWithoutData={} atUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
+			"LOD state: copied={} (unlit={} atUnload={} droppedAtUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
 				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | "
 				+ "meshes waiting={} done={} avg={}us max={}us | drawn sections={} of {} draws={} quads={} of {} arena={}MB refused={} "
 				+ "gpu avg={}us max={}us | worker errors={}",
-			capture.copied, capture.copiedUnlit, litWithoutData.get(), capture.copiedAtUnload, capture.forgotten, capture.waiting(),
+			capture.copied, capture.copiedUnlit, capture.copiedAtUnload, capture.droppedAtUnload, capture.forgotten, capture.waiting(),
 			capture.copyNs / copies / 1000L, capture.maxCopyNs / 1000L, String.format("%.1f", (double) capture.waitedFrames / copies),
 			workers.waitingBuilds(), buildNs.get() / builds / 1000L,
 			store.chunkCount(), store.spanCount(), String.format("%.2f", store.spanCount() / Math.max(1.0, store.chunkCount() * 256.0)),
@@ -205,7 +203,7 @@ public final class Lod {
 
 	/** Figures for the benchmark's CSV header. Main thread. */
 	private static String describe() {
-		return "chunks_copied=" + capture.copied + " unlit=" + capture.copiedUnlit + " at_unload=" + capture.copiedAtUnload
+		return "chunks_copied=" + capture.copied + " unlit=" + capture.copiedUnlit + " at_unload=" + capture.copiedAtUnload + " dropped_at_unload=" + capture.droppedAtUnload
 			+ " forgotten=" + capture.forgotten + " max_copy_us=" + capture.maxCopyNs / 1000L
 			+ " chunks_built=" + built.get() + " build_avg_us=" + buildNs.get() / Math.max(1L, built.get()) / 1000L
 			+ " meshes=" + meshed.get() + " mesh_avg_us=" + meshNs.get() / Math.max(1L, meshed.get()) / 1000L
@@ -226,9 +224,6 @@ public final class Lod {
 	private static void build(ChunkSnapshot snapshot) {
 		if (snapshot.generation != generation.get()) {
 			return;
-		}
-		if (ThreadRules.DEBUG && snapshot.lit && snapshot.sky != null && snapshot.hasBlocks() && !snapshot.hasSkyData()) {
-			litWithoutData.incrementAndGet();
 		}
 		long start = System.nanoTime();
 		ChunkColumns columns = benches.get().builder.build(snapshot, BlockTable.get());
