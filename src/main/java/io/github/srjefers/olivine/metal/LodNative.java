@@ -51,6 +51,12 @@ public final class LodNative {
 	/** Fills {@code out} with the GPU time of each recorded frame's pass in nanoseconds; -1 where unknown. */
 	public static native void gpuTimes(long context, long[] out);
 
+	/**
+	 * Fills {@code out} with the GPU time of the passes finished since the last
+	 * call: their sum in nanoseconds, how many they were, and the longest.
+	 */
+	public static native void takeGpuStats(long context, long[] out);
+
 	/** Fills {@code out} with passes committed, completed and failed. */
 	public static native void passCounts(long context, long[] out);
 }

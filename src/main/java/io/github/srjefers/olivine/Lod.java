@@ -1,5 +1,6 @@
 package io.github.srjefers.olivine;
 
+import io.github.srjefers.olivine.bench.BenchDriver;
 import io.github.srjefers.olivine.experiment.Experiment;
 import io.github.srjefers.olivine.game.BlockTable;
 import io.github.srjefers.olivine.game.ChunkCapture;
@@ -18,6 +19,7 @@ import io.github.srjefers.olivine.metal.NativeThread;
 import io.github.srjefers.olivine.render.LodRenderer;
 import io.github.srjefers.olivine.render.QuadArena;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -94,6 +96,12 @@ public final class Lod {
 		workers = new Workers<>(WORKERS, Lod::workerStarted, Lod::build, Lod::mesh, Lod::workerFailed);
 		capture = new ChunkCapture(workers::addBuild, () -> workers.waitingBuilds() < MAX_WAITING_BUILDS);
 		renderer = new LodRenderer(Lod::unpark);
+		BenchDriver.rendererInfo = () -> {
+			Map<String, String> info = renderer.describe();
+			info.put("lod_work", describe());
+			return info;
+		};
+		BenchDriver.lodIdle = Lod::idle;
 		MainPass.setDrawer(renderer);
 		// The LOD pass runs ahead of the frame, so screenshots asked for early in a frame are taken at its end.
 		LateScreenshots.setDrawsAhead(true);
@@ -173,25 +181,30 @@ public final class Lod {
 		long builds = Math.max(1L, built.get());
 		long meshes = Math.max(1L, meshed.get());
 		QuadArena arena = renderer.arena();
+		long[] gpu = renderer.takeGpuTimes();
 		Olivine.LOG.info(
 			"LOD state: copied={} (unlit={} litWithoutData={} atUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
 				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | "
-				+ "meshes waiting={} done={} avg={}us max={}us | drawn sections={} of {} quads={} of {} arena={}MB refused={} | worker errors={}",
+				+ "meshes waiting={} done={} avg={}us max={}us | drawn sections={} of {} draws={} quads={} of {} arena={}MB refused={} "
+				+ "gpu avg={}us max={}us | worker errors={}",
 			capture.copied, capture.copiedUnlit, litWithoutData.get(), capture.copiedAtUnload, capture.forgotten, capture.waiting(),
 			capture.copyNs / copies / 1000L, capture.maxCopyNs / 1000L, String.format("%.1f", (double) capture.waitedFrames / copies),
 			workers.waitingBuilds(), buildNs.get() / builds / 1000L,
 			store.chunkCount(), store.spanCount(), String.format("%.2f", store.spanCount() / Math.max(1.0, store.chunkCount() * 256.0)),
 			store.bytes() / 1024L,
 			workers.waitingMeshes() + parked.size(), meshed.get(), meshNs.get() / meshes / 1000L, maxMeshNs.get() / 1000L,
-			renderer.lastDraws(), renderer.sectionCount(), renderer.lastQuads(), renderer.quadCount(),
-			arena == null ? 0L : arena.bytesReserved() >> 20, arena == null ? 0L : arena.refused(), workerErrors.get());
+			renderer.lastSections(), renderer.sectionCount(), renderer.lastDraws(), renderer.lastQuads(), renderer.quadCount(),
+			arena == null ? 0L : arena.bytesReserved() >> 20, arena == null ? 0L : arena.refused(),
+			gpu[1] == 0L ? 0L : gpu[0] / gpu[1] / 1000L, gpu[2] / 1000L, workerErrors.get());
 	}
 
-	/** Figures for the benchmark's CSV header. Any thread. */
-	public static String describe() {
-		if (capture == null) {
-			return "off";
-		}
+	/** True when no chunk waits to be copied, built or meshed. Main thread. */
+	private static boolean idle() {
+		return capture.waiting() == 0 && workers.waitingBuilds() == 0 && workers.waitingMeshes() == 0 && parked.isEmpty();
+	}
+
+	/** Figures for the benchmark's CSV header. Main thread. */
+	private static String describe() {
 		return "chunks_copied=" + capture.copied + " unlit=" + capture.copiedUnlit + " at_unload=" + capture.copiedAtUnload
 			+ " forgotten=" + capture.forgotten + " max_copy_us=" + capture.maxCopyNs / 1000L
 			+ " chunks_built=" + built.get() + " build_avg_us=" + buildNs.get() / Math.max(1L, built.get()) / 1000L
@@ -276,7 +289,8 @@ public final class Lod {
 		meshNs.addAndGet(took);
 		meshed.incrementAndGet();
 		maxMeshNs.accumulateAndGet(took, Math::max);
-		renderer.publish(new LodRenderer.MeshUpdate(sectionKey, builtFor, stamp, range, bench.quads.minHeight(), bench.quads.maxHeight()));
+		renderer.publish(new LodRenderer.MeshUpdate(
+			sectionKey, builtFor, stamp, range, bench.quads.faceEnds(), bench.quads.minHeight(), bench.quads.maxHeight()));
 	}
 
 	/** Asks again for the sections that could not be meshed earlier. Any thread. */

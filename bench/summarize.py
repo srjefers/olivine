@@ -72,6 +72,7 @@ def summarise(path):
     ) if has_wait else []
     drawable_wait = sorted(int(r["drawable_wait_ns"]) / 1e6 for r in rows) if has_wait else []
     render_cpu = sorted(int(r["render_cpu_ns"]) / 1e6 for r in rows) if "render_cpu_ns" in rows[0] else []
+    capture = sorted(int(r["capture_ns"]) / 1e6 for r in rows) if "capture_ns" in rows[0] else []
     queue_submit = sorted(int(r["queue_submit_ns"]) / 1e6 for r in rows) if has_split else []
     awaits = sorted(int(r["await_ns"]) / 1e6 for r in rows) if has_split else []
     seconds = {}
@@ -116,6 +117,14 @@ def summarise(path):
         "gpu_all_mean": statistics.fmean(gpu_all) if gpu_all else float("nan"),
         "gpu_all_p99": percentile(gpu_all, 0.99),
         "cpu_mean": statistics.fmean(cpu),
+        "cpu_max": cpu[-1],
+        "gpu_max": gpu[-1] if gpu else float("nan"),
+        "capture_mean": statistics.fmean(capture) if capture else float("nan"),
+        "capture_p99": percentile(capture, 0.99),
+        "capture_max": capture[-1] if capture else float("nan"),
+        "lod_drawn": header.get("lod_drawn", ""),
+        "lod_meshes": header.get("lod_meshes", ""),
+        "lod_work": header.get("lod_work", ""),
         "gpu_mean": statistics.fmean(gpu) if gpu else float("nan"),
         "work_mean": statistics.fmean(work),
         "present_mode": header.get("present_mode", "?"),
@@ -184,6 +193,19 @@ def main(paths):
             f"{s['gpu_median']:>8.4f} {s['gpu_mean']:>8.4f} {s['gpu_p99']:>8.4f} "
             f"{s['gpu_all_median']:>8.4f} {s['gpu_all_mean']:>8.4f} {s['gpu_all_p99']:>8.4f} {s['work_mean']:>9.4f}"
         )
+
+    print()
+    print("The LOD (ms). capture: copying chunks on the main thread. lod_cpu and lod_gpu as above, with their largest frame.")
+    print(f"{'variant':<14} {'capture':>8} {'p99':>8} {'max':>8} {'lod_cpu':>8} {'p99':>8} {'max':>8} {'lod_gpu':>8} {'p99':>8} {'max':>8}")
+    for s in runs:
+        print(
+            f"{s['variant']:<14} {s['capture_mean']:>8.4f} {s['capture_p99']:>8.4f} {s['capture_max']:>8.4f} "
+            f"{s['cpu_mean']:>8.4f} {s['cpu_p99']:>8.4f} {s['cpu_max']:>8.4f} "
+            f"{s['gpu_mean']:>8.4f} {s['gpu_p99']:>8.4f} {s['gpu_max']:>8.4f}"
+        )
+    for s in runs:
+        if s["lod_drawn"]:
+            print(f"{s['path'].rsplit('/', 1)[-1]}: drawn {s['lod_drawn']}; held {s['lod_meshes']}; {s['lod_work']}")
 
     by_variant = {}
     for s in runs:

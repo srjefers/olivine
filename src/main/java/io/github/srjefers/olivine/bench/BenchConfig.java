@@ -42,6 +42,16 @@ public final class BenchConfig {
 	 * the end of the frame.
 	 */
 	public static final boolean EARLY_SHOTS = Boolean.getBoolean("olivine.bench.earlyShots");
+	/**
+	 * In RUN, fly one lap of the route before the measured flight, so that
+	 * what the flight looks at has been visited once. Without it a run never
+	 * sees land it has left, and the LOD has nothing to draw.
+	 */
+	public static final boolean PRELAP = Boolean.getBoolean("olivine.bench.prelap");
+	/** The render distance the driver sets. The benchmark's is 12; other values are for trying out changes to it. */
+	public static final int RENDER_DISTANCE = Integer.getInteger("olivine.bench.renderDistance", 12);
+	/** In SHOTS, stand at this many points spread evenly over the route instead of at the fixed viewpoints. */
+	public static final int ROUTE_POSES = Integer.getInteger("olivine.bench.routePoses", 0);
 
 	private BenchConfig() { }
 

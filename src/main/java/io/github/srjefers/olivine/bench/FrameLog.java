@@ -27,6 +27,7 @@ final class FrameLog {
 	private final long[] awaitNs;
 	private final long[] renderCpuNs;
 	private final long[] drawableWaitNs;
+	private final long[] captureNs;
 	private final int[] tick;
 	private final byte[] focused;
 	private int count;
@@ -46,12 +47,13 @@ final class FrameLog {
 		this.awaitNs = new long[capacity];
 		this.renderCpuNs = new long[capacity];
 		this.drawableWaitNs = new long[capacity];
+		this.captureNs = new long[capacity];
 		this.tick = new int[capacity];
 		this.focused = new byte[capacity];
 	}
 
 	void add(long tNs, int tickIndex, long frame, long lodCpu, long footprint, long metal, boolean windowFocused,
-		long acquire, long submit, long present, long queueSubmit, long await, long renderCpu, long drawableWait) {
+		long acquire, long submit, long present, long queueSubmit, long await, long renderCpu, long drawableWait, long capture) {
 		if (this.count == this.capacity) {
 			this.overflow = true;
 			return;
@@ -70,6 +72,7 @@ final class FrameLog {
 		this.awaitNs[i] = await;
 		this.renderCpuNs[i] = renderCpu;
 		this.drawableWaitNs[i] = drawableWait;
+		this.captureNs[i] = capture;
 		this.focused[i] = (byte) (windowFocused ? 1 : 0);
 	}
 
@@ -91,7 +94,7 @@ final class FrameLog {
 			}
 			w.write("# frames=" + this.count + " overflow=" + this.overflow);
 			w.newLine();
-			w.write("frame,t_ns,tick,frame_ns,lod_cpu_ns,lod_gpu_ns,footprint_bytes,metal_bytes,disk_bytes,focused,acquire_ns,submit_ns,present_ns,gpu_all_ns,queue_submit_ns,await_ns,render_cpu_ns,drawable_wait_ns");
+			w.write("frame,t_ns,tick,frame_ns,lod_cpu_ns,lod_gpu_ns,footprint_bytes,metal_bytes,disk_bytes,focused,acquire_ns,submit_ns,present_ns,gpu_all_ns,queue_submit_ns,await_ns,render_cpu_ns,drawable_wait_ns,capture_ns");
 			w.newLine();
 			StringBuilder sb = new StringBuilder(128);
 			for (int i = 0; i < this.count; i++) {
@@ -113,7 +116,8 @@ final class FrameLog {
 					.append(this.queueSubmitNs[i]).append(',')
 					.append(this.awaitNs[i]).append(',')
 					.append(this.renderCpuNs[i]).append(',')
-					.append(this.drawableWaitNs[i]);
+					.append(this.drawableWaitNs[i]).append(',')
+					.append(this.captureNs[i]);
 				w.write(sb.toString());
 				w.newLine();
 			}

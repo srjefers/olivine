@@ -103,6 +103,9 @@ shots|run)
 	lod) props=() ;;
 	*) props=(-Polivine.experiment=$experiment -Polivine.experiment.draws=$draws) ;;
 	esac
+	# A measured flight comes after one lap of the route that is not recorded, so that
+	# it looks at land the game has already left. Every variant flies it.
+	[ "$mode" = run ] && props+=(-Polivine.bench.prelap=true)
 	rsync -a --delete "$ARCHIVE/" "$SAVE/"
 	before=$(count_chunks "$SAVE")
 	out=bench/results/$stamp-$variant.csv

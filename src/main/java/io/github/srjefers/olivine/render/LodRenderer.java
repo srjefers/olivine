@@ -14,6 +14,7 @@ import io.github.srjefers.olivine.game.FrameHooks;
 import io.github.srjefers.olivine.game.MainPass;
 import io.github.srjefers.olivine.game.MoltenVkExport;
 import io.github.srjefers.olivine.lod.LodStore;
+import io.github.srjefers.olivine.lod.QuadList;
 import io.github.srjefers.olivine.metal.LodNative;
 import io.github.srjefers.olivine.metal.MetalNative;
 import io.github.srjefers.olivine.mixin.FrontendGpuDeviceAccessor;
@@ -48,12 +49,15 @@ import org.joml.Vector4fc;
  */
 public final class LodRenderer implements MainPass.Drawer {
 	/** A finished mesh from a worker. A null range means the section has nothing to draw. */
-	public record MeshUpdate(long key, long generation, long stamp, QuadArena.Range range, int minHeight, int maxHeight) { }
+	public record MeshUpdate(
+		long key, long generation, long stamp, QuadArena.Range range, int[] faceEnd, int minHeight, int maxHeight) { }
 
 	private static final class SectionMesh {
 		long key;
 		long stamp;
 		QuadArena.Range range;
+		/** Where each face's run of quads ends, counted from the start of the range. */
+		int[] faceEnd;
 		int minHeight;
 		int maxHeight;
 		/** Where it is in the list that is walked every frame. */
@@ -111,13 +115,21 @@ public final class LodRenderer implements MainPass.Drawer {
 	private int drawFailures;
 
 	// For the debug log.
+	private int lastSections;
 	private int lastDraws;
 	private long lastQuads;
+	private final long[] gpuStats = new long[3];
+	// For the benchmark: what was drawn in the recorded frames.
+	private long recordedFrames;
+	private long recordedSections;
+	private long recordedDraws;
+	private long recordedQuads;
+	private int mostDraws;
+	private long mostQuads;
 
 	/** @param onReady runs once, on some thread, when meshes can be stored */
 	public LodRenderer(Runnable onReady) {
 		this.onReady = onReady;
-		BenchDriver.rendererInfo = this::describe;
 		BenchDriver.metalBytes = () -> this.export == null ? -1L : MetalNative.deviceAllocatedBytes(this.export.mtlDevice);
 		BenchDriver.lodGpuNsByFrame = () -> {
 			long ctx = this.context;
@@ -166,8 +178,21 @@ public final class LodRenderer implements MainPass.Drawer {
 		return this.quadsHeld;
 	}
 
+	public int lastSections() {
+		return this.lastSections;
+	}
+
 	public int lastDraws() {
 		return this.lastDraws;
+	}
+
+	/** GPU time of the passes finished since the last call: sum in nanoseconds, count, longest. */
+	public long[] takeGpuTimes() {
+		long ctx = this.context;
+		if (ctx != 0L) {
+			LodNative.takeGpuStats(ctx, this.gpuStats);
+		}
+		return this.gpuStats;
 	}
 
 	public long lastQuads() {
@@ -178,6 +203,7 @@ public final class LodRenderer implements MainPass.Drawer {
 	public boolean beforeMainPass(LevelRenderState state, GpuTexture color, GpuTexture depth, Vector4fc clearColor) {
 		long start = System.nanoTime();
 		try {
+			this.lastSections = 0;
 			this.lastDraws = 0;
 			this.lastQuads = 0L;
 			if (!this.ready(color, depth)) {
@@ -218,6 +244,16 @@ public final class LodRenderer implements MainPass.Drawer {
 			this.lastDraws = draws;
 			return true;
 		} finally {
+			if (BenchDriver.currentFrameIndex() >= 0) {
+				// The benchmark is recording: note how much this frame drew.
+				long quads = this.lastDraws == 0 ? 0L : this.lastQuads;
+				this.recordedFrames++;
+				this.recordedSections += this.lastDraws == 0 ? 0 : this.lastSections;
+				this.recordedDraws += this.lastDraws;
+				this.recordedQuads += quads;
+				this.mostDraws = Math.max(this.mostDraws, this.lastDraws);
+				this.mostQuads = Math.max(this.mostQuads, quads);
+			}
 			FrameHooks.addLodCpuNs(System.nanoTime() - start);
 		}
 	}
@@ -255,6 +291,7 @@ public final class LodRenderer implements MainPass.Drawer {
 			}
 			mesh.stamp = update.stamp;
 			mesh.range = update.range;
+			mesh.faceEnd = update.faceEnd;
 			mesh.minHeight = update.minHeight;
 			mesh.maxHeight = update.maxHeight;
 			this.quadsHeld += update.range.count();
@@ -297,15 +334,18 @@ public final class LodRenderer implements MainPass.Drawer {
 	}
 
 	/**
-	 * Writes the frame buffer: the header, then one draw record per section
-	 * that is in view, beyond the game's own terrain and short of the far plane.
+	 * Writes the frame buffer: the header, then the draw records of every
+	 * section that is in view, beyond the game's own terrain and short of the
+	 * far plane. A section's quads are stored face by face, and the runs whose
+	 * faces all look away from the camera are left out, so a section takes up
+	 * to three records.
 	 *
-	 * @return how many sections are listed
+	 * @return how many draw records are listed
 	 */
 	private int listVisible(CameraRenderState camera, int renderDistance) {
-		int needed = LodNative.HEADER_BYTES + this.meshes.size() * LodNative.DRAW_BYTES;
+		int needed = LodNative.HEADER_BYTES + this.meshes.size() * 3 * LodNative.DRAW_BYTES;
 		if (this.frame.capacity() < needed) {
-			this.frame = newFrame(this.meshes.size() * 2);
+			this.frame = newFrame(this.meshes.size() * 6);
 		}
 		ByteBuffer out = this.frame;
 		double cameraX = camera.pos.x;
@@ -321,6 +361,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		int size = LodStore.SECTION_SIZE;
 
 		int at = LodNative.HEADER_BYTES;
+		int sections = 0;
 		int draws = 0;
 		long quads = 0L;
 		for (int i = 0, n = this.meshes.size(); i < n; i++) {
@@ -341,18 +382,49 @@ public final class LodRenderer implements MainPass.Drawer {
 			if (!this.frustum.testAab(x0, originY + mesh.minHeight, z0, x1, originY + mesh.maxHeight, z1)) {
 				continue;
 			}
-			out.putInt(at, mesh.range.block());
-			out.putInt(at + 4, mesh.range.first());
-			out.putInt(at + 8, mesh.range.count());
-			out.putInt(at + 12, nearSquared < clipSquared ? LodNative.DRAW_CLIPPED : 0);
-			out.putFloat(at + 16, x0);
-			out.putFloat(at + 20, originY);
-			out.putFloat(at + 24, z0);
-			out.putFloat(at + 28, 0.0F);
-			at += LodNative.DRAW_BYTES;
-			draws++;
-			quads += mesh.range.count();
+			// A face can only be seen from its own side: tops from above the lowest of them, east faces from east of
+			// the section's west edge, and so on. Bit f is set when faces of kind f may be seen.
+			int seen = (originY + mesh.minHeight < 0.0F ? 1 : 0)
+				| (originY + mesh.maxHeight > 0.0F ? 2 : 0)
+				| (x0 < 0.0F ? 4 : 0)
+				| (x1 > 0.0F ? 8 : 0)
+				| (z0 < 0.0F ? 16 : 0)
+				| (z1 > 0.0F ? 32 : 0);
+			int flags = nearSquared < clipSquared ? LodNative.DRAW_CLIPPED : 0;
+			int[] faceEnd = mesh.faceEnd;
+			boolean any = false;
+			for (int face = 0; face < QuadList.FACES; ) {
+				if ((seen >> face & 1) == 0) {
+					face++;
+					continue;
+				}
+				// Join this run with the runs after it that are seen too.
+				int from = face == 0 ? 0 : faceEnd[face - 1];
+				while (face < QuadList.FACES && (seen >> face & 1) != 0) {
+					face++;
+				}
+				int count = faceEnd[face - 1] - from;
+				if (count == 0) {
+					continue;
+				}
+				out.putInt(at, mesh.range.block());
+				out.putInt(at + 4, mesh.range.first() + from);
+				out.putInt(at + 8, count);
+				out.putInt(at + 12, flags);
+				out.putFloat(at + 16, x0);
+				out.putFloat(at + 20, originY);
+				out.putFloat(at + 24, z0);
+				out.putFloat(at + 28, 0.0F);
+				at += LodNative.DRAW_BYTES;
+				draws++;
+				quads += count;
+				any = true;
+			}
+			if (any) {
+				sections++;
+			}
 		}
+		this.lastSections = sections;
 		this.lastQuads = quads;
 		if (draws == 0) {
 			return 0;
@@ -466,6 +538,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		// Compiling shaders takes milliseconds; keep it off the render thread.
 		Thread thread = new Thread(() -> {
 			long started = System.nanoTime();
+			ThreadRules.offRenderThread("compiling the LOD pipelines");
 			long created = LodNative.create(opened.mtlDevice, opened.mtlQueue, colorFormat, depthFormat, GPU_TIME_CAPACITY);
 			String error = created == 0L ? "null device or queue" : LodNative.error(created);
 			if (error != null) {
@@ -487,7 +560,7 @@ public final class LodRenderer implements MainPass.Drawer {
 	}
 
 	/** Lines for the benchmark's CSV header. */
-	private Map<String, String> describe() {
+	public Map<String, String> describe() {
 		Map<String, String> info = new LinkedHashMap<>();
 		String why = this.failure;
 		info.put("lod", why == null ? "on" : "inactive: " + why);
@@ -506,6 +579,10 @@ public final class LodRenderer implements MainPass.Drawer {
 		if (a != null) {
 			info.put("lod_meshes", "sections=" + this.meshes.size() + " quads=" + this.quadsHeld
 				+ " arena_bytes=" + a.bytesReserved() + " refused=" + a.refused());
+			long frames = Math.max(1L, this.recordedFrames);
+			info.put("lod_drawn", "frames=" + this.recordedFrames + " sections_mean=" + this.recordedSections / frames
+				+ " draws_mean=" + this.recordedDraws / frames + " draws_max=" + this.mostDraws
+				+ " quads_mean=" + this.recordedQuads / frames + " quads_max=" + this.mostQuads);
 		}
 		return info;
 	}
