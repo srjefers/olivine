@@ -12,6 +12,7 @@ The same in every phase.
 - **Recorded per frame.** Frame time, LOD time on the render thread, LOD GPU time (Metal timestamps, read without waiting), RAM, Metal allocated bytes, disk bytes.
 - **Reported.** Median, p99 and maximum frame time; hitches (frames over twice the median); peak RAM and VRAM. Three runs, the middle one counts, next to a baseline with the renderer off.
 - **Phase 0 notes.** The route is one circle of radius 640 around the origin at y 160, 144 s per lap. On the dev Mac these settings do not free the frame rate: the display holds the game at 120 frames per second (the submit waits for the window's next drawable), and the three baseline runs differ by 0.23 ms in median frame time, so frame time cannot show an added cost of 0.2 ms. The driver therefore also records, per frame, the CPU time the render thread used, the wait for the next drawable, and the GPU time of all the frame's command buffers. A run is flown again when the game window loses focus or the display stops pacing the game, which then runs at 200 to 300 frames per second for a while. CPU time per frame is about 0.1 ms higher on battery than on mains power.
+- **Decided 2026-12-05.** With the benchmark as it is, added cost is judged by the render thread's CPU time and the GPU time, measured directly; frame time is still reported. Phase 1 also evaluates a change to the benchmark, such as a larger render distance, that takes the game under 120 frames per second so that frame time shows an added cost.
 
 ## Phase 0: foundations and the Metal experiment (M)
 
@@ -33,6 +34,8 @@ Also recorded: which MoltenVK export path worked, and what route 3 and the plan 
 - With route 1 a screenshot taken the way the game's screenshot key takes it saves the LOD alone. Route 3 and plan B do not have this.
 
 The export path that worked is `vkExportMetalObjectsEXT` found with `vkGetInstanceProcAddr`. Route 3 and plan B costs, and the cost per draw, are in DESIGN.md, section 3.
+
+**Decided 2026-12-05.** The project goes on with route 1. Plan B is not needed, and route 3 stays a fallback (open decision 3). The direct measures are accepted in place of the frame-time criterion (see the benchmark). Hitches are counted again in phase 1, whose exit criteria include them. The fix for route 1's effect on screenshots is not assigned to a phase yet.
 
 ## Phases 1 to 7
 
