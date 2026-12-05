@@ -1,0 +1,29 @@
+{
+	"schemaVersion": 1,
+	"id": "olivine",
+	"version": "${version}",
+	"name": "Olivine",
+	"description": "Renders distant terrain with levels of detail on Apple silicon Macs.",
+	"authors": [
+		"Jeferson Argueta"
+	],
+	"contact": {
+		"sources": "https://github.com/srjefers/olivine"
+	},
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"io.github.srjefers.olivine.Olivine"
+		]
+	},
+	"mixins": [
+		"olivine.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4-",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
