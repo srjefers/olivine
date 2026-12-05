@@ -7,8 +7,9 @@
 #   bench/bench.sh shots <variant> [-P...] screenshots at the fixed viewpoints
 #   bench/bench.sh run <variant> [-P...]   one measured flight, one CSV
 #
-# A variant is baseline, probe, route1, route3 or planb; add -1000 or -10000
-# to draw the test mesh as that many separate draws.
+# A variant is baseline (nothing of Olivine's runs), lod (the LOD is on), or one
+# of phase 0's: probe, route1, route3 or planb, with -1000 or -10000 added to
+# draw the test mesh as that many separate draws.
 #
 # Extra arguments are passed to Gradle; -Polivine.x=y reaches the game as -Dolivine.x=y.
 # The world archive and the results live under run/bench/, which git ignores.
@@ -91,13 +92,17 @@ shots|run)
 	[ -n "$variant" ] || { echo "which variant?"; exit 1; }
 	shift
 	[ -d "$ARCHIVE" ] || { echo "no archived world; run: bench/bench.sh generate"; exit 1; }
-	# The variant says what is drawn: baseline (nothing of Olivine's), probe, route1,
-	# route3 or planb, with -N at the end to draw the mesh as N separate draws.
+	# The variant says what runs: baseline (nothing of Olivine's), lod (the LOD), or
+	# phase 0's probe, route1, route3 and planb, with -N at the end to draw the
+	# test mesh as N separate draws.
 	experiment=${variant%%-*}
 	draws=1
 	[[ $variant == *-* ]] && draws=${variant##*-}
-	props=()
-	[ "$experiment" = baseline ] || props=(-Polivine.experiment=$experiment -Polivine.experiment.draws=$draws)
+	case $experiment in
+	baseline) props=(-Polivine.lod=off) ;;
+	lod) props=() ;;
+	*) props=(-Polivine.experiment=$experiment -Polivine.experiment.draws=$draws) ;;
+	esac
 	rsync -a --delete "$ARCHIVE/" "$SAVE/"
 	before=$(count_chunks "$SAVE")
 	out=bench/results/$stamp-$variant.csv

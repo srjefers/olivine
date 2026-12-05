@@ -13,6 +13,8 @@
 #import <objc/runtime.h>
 
 #include <jni.h>
+#include <pthread.h>
+#include <sys/qos.h>
 
 #include <atomic>
 #include <cstdint>
@@ -208,6 +210,17 @@ bool wrapNextDrawable() {
 }  // namespace
 
 extern "C" {
+
+// Sets the quality-of-service class of the calling thread: 0 background,
+// 1 utility, anything else user-initiated. Returns 0 when it worked.
+JNIEXPORT jint JNICALL Java_io_github_srjefers_olivine_metal_NativeThread_setQos(JNIEnv*, jclass, jint qos) {
+    const qos_class_t qosClass = qos == 0 ? QOS_CLASS_BACKGROUND : qos == 1 ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED;
+    return static_cast<jint>(pthread_set_qos_class_self_np(qosClass, 0));
+}
+
+JNIEXPORT jint JNICALL Java_io_github_srjefers_olivine_metal_NativeThread_currentQos(JNIEnv*, jclass) {
+    return static_cast<jint>(qos_class_self());
+}
 
 JNIEXPORT jboolean JNICALL Java_io_github_srjefers_olivine_metal_MetalNative_startDrawableTimer(JNIEnv*, jclass) {
     static bool wrapped = false;
