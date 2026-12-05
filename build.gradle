@@ -1,0 +1,84 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+base {
+	archivesName = 'olivine'
+}
+
+loom {
+	mods {
+		"olivine" {
+			sourceSet sourceSets.main
+		}
+	}
+
+	runs {
+		client {
+			// The benchmark's heap and window: 1280 x 800 points is 2560 x 1600 pixels on a Retina display.
+			vmArg "-Xmx4G"
+			vmArg "--enable-native-access=ALL-UNNAMED"
+			programArgs "--username", "OlivineDev", "--width", "1280", "--height", "800"
+			// Hand -Polivine.x=y from the Gradle command line to the game as -Dolivine.x=y.
+			project.properties.each { key, value ->
+				if (key.startsWith("olivine.")) {
+					property(key, value.toString())
+				}
+			}
+		}
+	}
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+}
+
+// The native bridge to Metal: one arm64 library, built with the Xcode command
+// line tools and signed ad hoc by the linker. It is built on macOS only; a
+// build on another system makes a jar without it, and Olivine stays inactive.
+def nativeLibrary = layout.buildDirectory.file("natives/libolivine.dylib")
+tasks.register('compileNative', Exec) {
+	def source = file('src/main/native/olivine_metal.mm')
+	def javaHome = System.getProperty('java.home')
+	onlyIf { System.getProperty('os.name').toLowerCase().contains('mac') }
+	inputs.file(source)
+	outputs.file(nativeLibrary)
+	doFirst { nativeLibrary.get().asFile.parentFile.mkdirs() }
+	// The minimum macOS is provisional: open decision 4 in docs/PLAN.md.
+	commandLine 'xcrun', 'clang++', '-std=c++17', '-fobjc-arc', '-O2', '-Wall', '-Wextra',
+		'-arch', 'arm64', '-mmacosx-version-min=14.0', '-dynamiclib',
+		'-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'Foundation',
+		"-I${javaHome}/include", "-I${javaHome}/include/darwin",
+		'-o', nativeLibrary.get().asFile.path, source.path
+}
+
+processResources {
+	from(tasks.named('compileNative')) {
+		into 'natives/macos-arm64'
+	}
+
+	def version = project.version
+	inputs.property "version", version
+
+	filesMatching("fabric.mod.json") {
+		expand "version": version
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+	it.options.encoding = 'UTF-8'
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+jar {
+	from("LICENSE") {
+		rename { "${it}_olivine" }
+	}
+}

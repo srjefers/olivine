@@ -1,0 +1,24 @@
+# Gradle
+.gradle/
+build/
+
+# The game's run directory in development
+run/
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+bin/
+
+# macOS
+.DS_Store
+
+# JVM crash and profile output
+hs_err_*.log
+replay_*.log
+*.hprof
+*.jfr

@@ -1,6 +1,6 @@
 # Olivine design
 
-Draft 1, 2026-12-04. Nothing here is built yet.
+Draft 1, 2026-12-04. Only the phase 0 experiment is built. What it measured, on the dev Mac on 2026-12-04, is marked **Phase 0**.
 
 Facts were checked on 2026-12-04 against the 26.4-rc-1 client jar (class and method names come from it), Mojang's release notes, Fabric's Maven and docs, the MoltenVK docs and the Vulkan spec. **TV** means "to verify", with the phase that checks it where there is one. **Assumed** marks a decision still open in [PLAN.md](PLAN.md#open-decisions).
 
@@ -12,7 +12,7 @@ Facts were checked on 2026-12-04 against the 26.4-rc-1 client jar (class and met
 - On macOS the game ships MoltenVK inside LWJGL 3.4.3 and does not enable `VK_EXT_metal_objects`.
 - The world is drawn offscreen (`RGBA8_UNORM`, `D32_FLOAT`) and blitted to the window. Depth is reversed: near (0.05) is 1, far is 0, clear is 0, test is `GREATER_THAN_OR_EQUAL`. `Camera` puts the far plane at four times the render distance or at the cloud range, whichever is larger.
 - In `LevelRenderer`, one main pass draws opaque terrain, solid features, the sky blit (only where depth is still 0; needs Improved Fog, on by default), then translucents. With Improved Transparency (off by default) translucents get a later pass.
-- The game submits once per frame. On Vulkan, `CommandEncoder.submit()` also recycles per-submit memory and blocks until the previous submit has finished on the GPU.
+- The game submits once per frame. On Vulkan, `CommandEncoder.submit()` also recycles per-submit memory and blocks until the previous submit has finished on the GPU. **Phase 0:** on the dev Mac that wait is near zero (0.001 ms). The submit blocks instead inside MoltenVK, in the call for the window's next drawable, for about 7.5 ms per frame, and the game runs at the display's 120 frames per second with vsync off and no frame limit. The render thread itself uses about 1 ms of CPU per frame.
 
 ## 2. Data flow
 
@@ -50,9 +50,9 @@ From the MoltenVK and Metal docs:
 
 - By default MoltenVK builds one Metal command buffer per `VkSubmitInfo` and commits it on the calling thread; its own acquire and present buffers go on the same queue. Nothing exposes that buffer or its encoder, so foreign draws cannot go inside a game render pass.
 - Metal runs a queue's command buffers in the order they were enqueued. A Metal pass committed on the game's queue before the game's single submit runs ahead of the whole game frame, with no CPU wait.
-- The bundled `libMoltenVK.dylib` exports `vkExportMetalObjectsEXT` and the deprecated `vkGetMTLDeviceMVK`, `vkGetMTLCommandQueueMVK` and `vkGetMTLTextureMVK`. Their inputs are public getters: `VulkanDevice.vkDevice()`, `graphicsQueue()`, `VulkanGpuTexture.vkImage()`. LWJGL loads the library with `RTLD_LOCAL`, so the addresses come from `VK.getFunctionProvider()`.
-- The spec wants `VK_EXT_metal_objects` enabled at device creation and each export declared at object creation. The game does neither, and the bundled MoltenVK (commit `4b715bd`, a 1.4.2 pre-release) does not check, like every release since 1.4.0 (at run time: TV, phase 0). The strict path needs mixins in instance, device and image creation.
-- MoltenVK flips Y in the shaders it converts, so ours must too. Winding and resource tracking: TV, phase 0.
+- The bundled `libMoltenVK.dylib` exports `vkExportMetalObjectsEXT` and the deprecated `vkGetMTLDeviceMVK`, `vkGetMTLCommandQueueMVK` and `vkGetMTLTextureMVK`. Their inputs are public getters: `VulkanDevice.vkDevice()`, `graphicsQueue()`, `VulkanGpuTexture.vkImage()`. LWJGL loads the library with `RTLD_LOCAL`, so the addresses come from `VK.getFunctionProvider()`. **Phase 0:** that lookup works, and so does `vkGetInstanceProcAddr`, which the experiment uses. `vkGetDeviceProcAddr` and LWJGL's device capabilities do not have the function, because the extension is not enabled.
+- The spec wants `VK_EXT_metal_objects` enabled at device creation and each export declared at object creation. The game does neither, and the bundled MoltenVK (commit `4b715bd`, a 1.4.2 pre-release) does not check, like every release since 1.4.0. **Phase 0:** confirmed at run time. The call returns the device, the queue and the textures, and the three deprecated getters return the same objects. The strict path needs mixins in instance, device and image creation.
+- MoltenVK flips Y in the shaders it converts, so ours must too. **Phase 0:** our vertex shader negates clip-space Y, and the pass takes clockwise triangles as front-facing for a mesh that is counter-clockwise seen from outside. The main colour and depth textures are private, not on a heap, and tracked by Metal (`MTLHazardTrackingModeTracked`), so Metal keeps our pass and the game's in order without help.
 
 | Route | How | Touches in the game | Fragility | Cost per frame |
 |---|---|---|---|---|
@@ -61,6 +61,26 @@ From the MoltenVK and Metal docs:
 | 3. Offscreen and composite | Metal draws the LOD into its own colour and depth textures. One full-screen draw at `AFTER_OPAQUE_TERRAIN` merges them, as the game does with its cloud target. | Accessors, then public `RenderPass` calls. | Low to medium. | One extra pass, one full-screen draw, 8 bytes per pixel. It is a full-frame composite, so it fails "no full-frame copies" as written (open decision 3). |
 
 Phase 0 builds route 1, measures route 3, which shares most of its code, and measures the plan B baseline. Route 2 is tried only if the others fail on something it alone would fix. An IOSurface or a separate layer is ruled out: it is the previous architecture, and a layer has no depth to share.
+
+**Phase 0 results.** The test mesh is a checkerboard box of 320 × 384 × 320 blocks at the centre of the benchmark route, 10,880 quads, flat colours. Numbers are the middle of three runs of the benchmark in PLAN.md.
+
+- Route 1 works. The box shows the right way up; terrain, entities, water and clouds hide it, and it hides the sky and the clouds behind it. Route 3 and plan B draw it too, and at the four viewpoints no pixel of the box differs in colour between the three.
+- The Metal pass is encoded in the mixin that wraps the creation of the main pass, the same point as `BEFORE_RENDER_PASS`, because the change from clear to load is made there. Every pass committed was completed; none failed.
+- Route 1 has a side effect the table does not list. Whatever the game records in a frame before its main pass reads the main target after our pass has cleared it and drawn into it. The game's screenshot call is such a reader: made during the tick, it saves the LOD alone on the clear colour. The screenshot key makes the same call when input is polled, before the frame is drawn; the key itself was not pressed in the test. Route 3 and plan B do not have this. One more mixin, moving that copy to the end of the frame, would fix it; it is not built.
+- No route changed the frame time, because the display holds the game at 120 frames per second. The costs below are measured directly.
+
+| Per frame | Our code on the render thread | Our Metal pass on the GPU | GPU time of the whole frame, against drawing nothing | Metal memory |
+|---|---|---|---|---|
+| Route 1 | 0.021 ms (p99 0.17 ms) | 0.13 ms | +0.08 ms (+0.07 to +0.15 in the three rounds) | +1 MB |
+| Route 3 | 0.022 ms (p99 0.18 ms) | 0.13 ms | +0.12 ms (+0.08 to +0.17) | +33 MB |
+| Plan B | 0.001 ms | none of its own | -0.05 ms (-0.08 to +0.02): no measurable change | no change |
+
+| Per draw, from 1,000 and 10,000 separate draws | Render-thread CPU | GPU, at 10,000 draws |
+|---|---|---|
+| Metal (route 1) | 36 ns, all of it in our code | 17 ns in our pass; 40 ns over the whole frame |
+| Plan B | 82 ns: 14 ns in the game's recording, the rest inside the driver's submit | 74 ns over the whole frame |
+
+Plan B's draws are separate `drawIndexed` calls; multi-draw indirect was not measured. The whole-frame GPU time varies by about 0.05 ms between runs of the same variant, and the render thread's CPU time by about 0.05 ms, so smaller differences are not resolved.
 
 **Native bridge.** One arm64 library, `libolivine.dylib`, in Objective-C++ (assumed, open decision 5), built by Gradle with `xcrun clang++` and ad-hoc signed like the game's own MoltenVK library. Fabric has no mechanism for native libraries, so the mod extracts it from the jar to a folder inside the game directory, named by content hash, and calls `System.load`; the launcher already passes `--enable-native-access=ALL-UNNAMED`. The JNI surface is coarse, with no call per draw or per quad. Shaders compile at start-up, off the render thread.
 
@@ -81,7 +101,7 @@ The render thread is the game's main thread. It copies chunks for capture, culls
 | VRAM (Metal buffers and textures) | 768 MB |
 | Disk | 2 GB per world |
 
-These are starting values. Gates on the M4 Max are these limits divided by 6 for GPU time and 1.5 for CPU time (assumed factors, TV), which puts the phase 0 gate at 0.2 ms.
+These are starting values. Gates on the M4 Max are these limits divided by 6 for GPU time and 1.5 for CPU time (assumed factors, TV), which puts the phase 0 gate at 0.2 ms. **Phase 0:** route 1 measured 0.02 ms on the render thread and about 0.1 ms of GPU time per frame, inside that gate.
 
 ## 5. Compatibility
 
@@ -95,13 +115,13 @@ These are starting values. Gates on the M4 Max are these limits divided by 6 for
 
 | # | Risk | Experiment that settles it |
 |---|---|---|
-| 1 | No Metal route meets the criteria inside the budget. | Phase 0, three-week limit, then plan B. |
+| 1 | No Metal route meets the criteria inside the budget. | Phase 0, three-week limit, then plan B. **Phase 0:** route 1 met the written criteria on the dev Mac, with the notes in section 3. |
 | 2 | Game internals move with every drop. | Stay on 26.4.x until 1.0 (open decision 13). Keep game-facing code in one small module, read each drop's notes for renderer changes, and log the hours of the first port. |
-| 3 | The export relies on MoltenVK behaviour the spec does not promise. Khronos deprecated MoltenVK in October 2026 in favour of KosmicKrisp (macOS 26 or later), which will not implement `VK_EXT_metal_objects`. Neither LWJGL nor Mojang has said it will switch. | Phase 0 records which export path works and builds the plan B baseline. The risk starts with the first port after 1.0; the game-path renderer is written then if needed (open decision 9). |
+| 3 | The export relies on MoltenVK behaviour the spec does not promise. Khronos deprecated MoltenVK in October 2026 in favour of KosmicKrisp (macOS 26 or later), which will not implement `VK_EXT_metal_objects`. Neither LWJGL nor Mojang has said it will switch. | Phase 0 records which export path works and builds the plan B baseline. The risk starts with the first port after 1.0; the game-path renderer is written then if needed (open decision 9). **Phase 0:** the export works with the extension not enabled, through `vkGetInstanceProcAddr`; the plan B baseline is built and measured. |
 | 4 | Budgets are extrapolated; only the M4 Max is tested. | Publish early and ask for reports from slower Macs. |
 | 5 | Capture causes hitches while flying, or the caps do not hold on long flights. | Phase 1: time capture per chunk. Phases 2 and 3: loop the benchmark for 30 minutes with the caps halved. |
 | 6 | Raising the far plane or moving the fog breaks clouds, the world border or transparency. | Phase 2: fixed-viewpoint screenshots in both transparency modes. |
-| 7 | Orientation, winding, colour or resource tracking differ between MoltenVK's passes and ours. | Phase 0: draw the same quad through both paths and compare pixels. |
+| 7 | Orientation, winding, colour or resource tracking differ between MoltenVK's passes and ours. | Phase 0: draw the same quad through both paths and compare pixels. **Phase 0:** done with the test box at four viewpoints; see section 3. |
 | 8 | The native library fails to load in some launchers (signing, library validation, quarantine: TV), or the stores question a jar with a native binary. | Phase 5: the official launcher and two third-party ones. Phase 6: CI builds the library from public source. |
 
 ## 7. Dependencies
