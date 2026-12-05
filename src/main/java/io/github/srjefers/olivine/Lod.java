@@ -6,11 +6,20 @@ import io.github.srjefers.olivine.game.ChunkCapture;
 import io.github.srjefers.olivine.game.ChunkSnapshot;
 import io.github.srjefers.olivine.game.ColumnBuilder;
 import io.github.srjefers.olivine.game.FrameHooks;
+import io.github.srjefers.olivine.game.LateScreenshots;
+import io.github.srjefers.olivine.game.MainPass;
 import io.github.srjefers.olivine.lod.ChunkColumns;
 import io.github.srjefers.olivine.lod.LodStore;
+import io.github.srjefers.olivine.lod.QuadList;
+import io.github.srjefers.olivine.lod.SectionMesher;
 import io.github.srjefers.olivine.lod.Workers;
 import io.github.srjefers.olivine.metal.NativeLibrary;
 import io.github.srjefers.olivine.metal.NativeThread;
+import io.github.srjefers.olivine.render.LodRenderer;
+import io.github.srjefers.olivine.render.QuadArena;
+import java.util.Arrays;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents;
@@ -21,7 +30,7 @@ import net.minecraft.world.level.Level;
 
 /**
  * The LOD as a whole: it connects the game's chunk events to the capture,
- * the capture to the workers, and the workers to the store.
+ * the capture to the workers, and the workers to the store and the renderer.
  *
  * <p>Everything here is for one world at a time. Leaving the world or
  * changing dimension throws the LOD away; nothing is kept on disk yet.
@@ -36,17 +45,35 @@ public final class Lod {
 	private static final int MAX_WAITING_BUILDS = 1024;
 	private static final long LOG_EVERY_NS = 5_000_000_000L;
 
+	/** What one worker thread keeps between jobs. */
+	private static final class Bench {
+		final ColumnBuilder builder = new ColumnBuilder();
+		final SectionMesher mesher = new SectionMesher();
+		final QuadList quads = new QuadList();
+		final ChunkColumns[] grid = new ChunkColumns[LodStore.GRID * LodStore.GRID];
+	}
+
 	private static final LodStore store = new LodStore();
 	private static final AtomicLong generation = new AtomicLong();
-	private static final ThreadLocal<ColumnBuilder> builders = ThreadLocal.withInitial(ColumnBuilder::new);
+	private static final ThreadLocal<Bench> benches = ThreadLocal.withInitial(Bench::new);
+	/** Sections asked for before the renderer could store meshes. */
+	private static final Set<Long> parked = ConcurrentHashMap.newKeySet();
+	/** Orders the meshes of one section: a mesh with a higher stamp read the store later. */
+	private static final AtomicLong meshStamp = new AtomicLong();
 	private static final AtomicLong buildNs = new AtomicLong();
 	private static final AtomicLong built = new AtomicLong();
+	private static final AtomicLong meshNs = new AtomicLong();
+	private static final AtomicLong meshed = new AtomicLong();
+	private static final AtomicLong maxMeshNs = new AtomicLong();
 	private static final AtomicLong workerErrors = new AtomicLong();
 	/** Chunks that were marked as lit but came with no sky light data at all; should stay 0. */
 	private static final AtomicLong litWithoutData = new AtomicLong();
 
 	private static Workers<ChunkSnapshot> workers;
 	private static ChunkCapture capture;
+	private static LodRenderer renderer;
+	/** The level last entered, covered or not. Main thread only. */
+	private static ClientLevel seen;
 	/** The level the LOD is being built for; null while there is none or the LOD is inactive in it. Main thread only. */
 	private static ClientLevel level;
 	private static volatile String inactiveReason = "";
@@ -66,8 +93,12 @@ public final class Lod {
 		}
 		workers = new Workers<>(WORKERS, Lod::workerStarted, Lod::build, Lod::mesh, Lod::workerFailed);
 		capture = new ChunkCapture(workers::addBuild, () -> workers.waitingBuilds() < MAX_WAITING_BUILDS);
+		renderer = new LodRenderer(Lod::unpark);
+		MainPass.setDrawer(renderer);
+		// The LOD pass runs ahead of the frame, so screenshots asked for early in a frame are taken at its end.
+		LateScreenshots.setDrawsAhead(true);
 		ClientChunkEvents.CHUNK_LOAD.register((chunkLevel, chunk) -> {
-			if (chunkLevel != level) {
+			if (chunkLevel != seen) {
 				enter(chunkLevel);
 			}
 			if (level != null) {
@@ -92,8 +123,17 @@ public final class Lod {
 		long next = generation.incrementAndGet();
 		capture.reset(next);
 		workers.clear();
+		parked.clear();
 		store.clear(next);
-		if (newLevel != null && newLevel.dimension() == Level.NETHER) {
+		seen = newLevel;
+		String failure = renderer.failure();
+		if (newLevel == null) {
+			inactiveReason = "";
+			level = null;
+		} else if (failure != null) {
+			inactiveReason = failure;
+			level = null;
+		} else if (newLevel.dimension() == Level.NETHER) {
 			// Columns describe land seen from above, which does not suit the Nether: open decision 12 of docs/PLAN.md.
 			inactiveReason = "the Nether is not covered";
 			level = null;
@@ -101,6 +141,7 @@ public final class Lod {
 			inactiveReason = "";
 			level = newLevel;
 		}
+		renderer.reset(next, newLevel == null ? 0 : newLevel.getMinY());
 		if (newLevel != null) {
 			Olivine.LOG.info("LOD {} in {}", level == null ? "inactive (" + inactiveReason + ")" : "started", newLevel.dimension().identifier());
 		}
@@ -110,8 +151,8 @@ public final class Lod {
 	private static void frame() {
 		ThreadRules.rememberRenderThread();
 		ClientLevel current = Minecraft.getInstance().level;
-		if (current != level && (current == null || level != null)) {
-			// The level went away or was replaced without an event reaching us.
+		if (current != seen || level != null && renderer.failure() != null) {
+			// The level went away or was replaced without an event reaching us, or the renderer gave up.
 			enter(current);
 		}
 		if (level == null) {
@@ -130,14 +171,32 @@ public final class Lod {
 	private static void logState() {
 		long copies = Math.max(1L, capture.copied);
 		long builds = Math.max(1L, built.get());
+		long meshes = Math.max(1L, meshed.get());
+		QuadArena arena = renderer.arena();
 		Olivine.LOG.info(
 			"LOD state: copied={} (unlit={} litWithoutData={} atUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
-				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | worker errors={}",
+				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | "
+				+ "meshes waiting={} done={} avg={}us max={}us | drawn sections={} of {} quads={} of {} arena={}MB refused={} | worker errors={}",
 			capture.copied, capture.copiedUnlit, litWithoutData.get(), capture.copiedAtUnload, capture.forgotten, capture.waiting(),
 			capture.copyNs / copies / 1000L, capture.maxCopyNs / 1000L, String.format("%.1f", (double) capture.waitedFrames / copies),
 			workers.waitingBuilds(), buildNs.get() / builds / 1000L,
 			store.chunkCount(), store.spanCount(), String.format("%.2f", store.spanCount() / Math.max(1.0, store.chunkCount() * 256.0)),
-			store.bytes() / 1024L, workerErrors.get());
+			store.bytes() / 1024L,
+			workers.waitingMeshes() + parked.size(), meshed.get(), meshNs.get() / meshes / 1000L, maxMeshNs.get() / 1000L,
+			renderer.lastDraws(), renderer.sectionCount(), renderer.lastQuads(), renderer.quadCount(),
+			arena == null ? 0L : arena.bytesReserved() >> 20, arena == null ? 0L : arena.refused(), workerErrors.get());
+	}
+
+	/** Figures for the benchmark's CSV header. Any thread. */
+	public static String describe() {
+		if (capture == null) {
+			return "off";
+		}
+		return "chunks_copied=" + capture.copied + " unlit=" + capture.copiedUnlit + " at_unload=" + capture.copiedAtUnload
+			+ " forgotten=" + capture.forgotten + " max_copy_us=" + capture.maxCopyNs / 1000L
+			+ " chunks_built=" + built.get() + " build_avg_us=" + buildNs.get() / Math.max(1L, built.get()) / 1000L
+			+ " meshes=" + meshed.get() + " mesh_avg_us=" + meshNs.get() / Math.max(1L, meshed.get()) / 1000L
+			+ " mesh_max_us=" + maxMeshNs.get() / 1000L + " worker_errors=" + workerErrors.get();
 	}
 
 	// ---- worker threads --------------------------------------------------
@@ -159,14 +218,74 @@ public final class Lod {
 			litWithoutData.incrementAndGet();
 		}
 		long start = System.nanoTime();
-		ChunkColumns columns = builders.get().build(snapshot, BlockTable.get());
+		ChunkColumns columns = benches.get().builder.build(snapshot, BlockTable.get());
 		buildNs.addAndGet(System.nanoTime() - start);
 		built.incrementAndGet();
-		store.put(columns, snapshot.generation);
+		if (!store.put(columns, snapshot.generation)) {
+			return;
+		}
+		// The chunk's own section, and the one across each section edge the chunk lies on: its side faces change too.
+		int sectionX = Math.floorDiv(columns.chunkX, LodStore.SECTION_CHUNKS);
+		int sectionZ = Math.floorDiv(columns.chunkZ, LodStore.SECTION_CHUNKS);
+		int inX = Math.floorMod(columns.chunkX, LodStore.SECTION_CHUNKS);
+		int inZ = Math.floorMod(columns.chunkZ, LodStore.SECTION_CHUNKS);
+		workers.requestMesh(LodStore.key(sectionX, sectionZ));
+		if (inX == 0) {
+			workers.requestMesh(LodStore.key(sectionX - 1, sectionZ));
+		} else if (inX == LodStore.SECTION_CHUNKS - 1) {
+			workers.requestMesh(LodStore.key(sectionX + 1, sectionZ));
+		}
+		if (inZ == 0) {
+			workers.requestMesh(LodStore.key(sectionX, sectionZ - 1));
+		} else if (inZ == LodStore.SECTION_CHUNKS - 1) {
+			workers.requestMesh(LodStore.key(sectionX, sectionZ + 1));
+		}
 	}
 
 	private static void mesh(long sectionKey) {
-		// Meshing comes with the next step.
+		QuadArena arena = renderer.arena();
+		if (arena == null) {
+			// The Metal side is not ready yet. Keep the request; it is asked again when it is.
+			parked.add(sectionKey);
+			if (renderer.arena() != null) {
+				unpark();
+			}
+			return;
+		}
+		Bench bench = benches.get();
+		long builtFor = generation.get();
+		// Taken before the store is read: of two meshes of one section, the one with the higher stamp saw the newer chunks.
+		long stamp = meshStamp.incrementAndGet();
+		int own = store.sectionChunks(LodStore.keyX(sectionKey), LodStore.keyZ(sectionKey), bench.grid, builtFor);
+		if (own <= 0) {
+			return;
+		}
+		long start = System.nanoTime();
+		bench.quads.clear();
+		bench.mesher.mesh(bench.grid, BlockTable.get().color, bench.quads);
+		Arrays.fill(bench.grid, null);
+		QuadArena.Range range = null;
+		if (bench.quads.count() > 0) {
+			range = arena.store(bench.quads);
+			if (range == null) {
+				// No room. The section keeps the mesh it had, if any.
+				return;
+			}
+		}
+		long took = System.nanoTime() - start;
+		meshNs.addAndGet(took);
+		meshed.incrementAndGet();
+		maxMeshNs.accumulateAndGet(took, Math::max);
+		renderer.publish(new LodRenderer.MeshUpdate(sectionKey, builtFor, stamp, range, bench.quads.minHeight(), bench.quads.maxHeight()));
+	}
+
+	/** Asks again for the sections that could not be meshed earlier. Any thread. */
+	private static void unpark() {
+		for (Long key : parked) {
+			if (parked.remove(key)) {
+				workers.requestMesh(key);
+			}
+		}
 	}
 
 	private static void workerFailed(Throwable t) {

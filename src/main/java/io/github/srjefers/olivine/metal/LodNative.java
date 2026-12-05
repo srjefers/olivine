@@ -1,0 +1,56 @@
+package io.github.srjefers.olivine.metal;
+
+import java.nio.ByteBuffer;
+
+/**
+ * The LOD pass, implemented in src/main/native/olivine_lod.mm.
+ *
+ * <p>Pointers travel as {@code long}. Device, queue and textures are the
+ * game's own objects, exported from MoltenVK. One call encodes one whole
+ * pass; nothing here waits on the GPU.
+ */
+public final class LodNative {
+	/** Bytes of the header at the start of the frame buffer: a 4 x 4 matrix, the clip radius squared, the depth scale, two unused floats. */
+	public static final int HEADER_BYTES = 80;
+	/** Bytes of one draw record: block, first quad, quad count, flags, then the section's origin from the camera as three floats and one unused. */
+	public static final int DRAW_BYTES = 32;
+	/** Draw flag: the section reaches inside the clip radius, so its pixels are tested against it. */
+	public static final int DRAW_CLIPPED = 1;
+
+	private LodNative() { }
+
+	/**
+	 * Compiles the shaders and the pipelines for the two attachment formats.
+	 * Slow; call it off the render thread. Returns 0 when a pointer is null;
+	 * otherwise a context whose {@link #error} says whether it is usable.
+	 */
+	public static native long create(long device, long queue, int colorFormat, int depthFormat, int gpuTimeCapacity);
+
+	/** The context's last error, or null. */
+	public static native String error(long context);
+
+	/** Adds a block of quad memory. Returns its index, or -1. One caller at a time. */
+	public static native int newBlock(long context, int bytes);
+
+	/** The memory of a block, to write quads into. */
+	public static native ByteBuffer blockMemory(long context, int index);
+
+	/**
+	 * Commits one pass on the game's queue: clear colour and depth, draw the
+	 * listed sections, store. {@code frame} is a direct buffer holding the
+	 * header and {@code drawCount} draw records. Returns the pass's serial
+	 * number, which is positive, or a negative number when nothing was drawn.
+	 */
+	public static native long drawPass(
+		long context, long colorTexture, long depthTexture, ByteBuffer frame, int drawCount,
+		float clearRed, float clearGreen, float clearBlue, float clearAlpha, int frameIndex);
+
+	/** The serial number of the newest pass the GPU has finished; 0 before the first. */
+	public static native long completedSerial(long context);
+
+	/** Fills {@code out} with the GPU time of each recorded frame's pass in nanoseconds; -1 where unknown. */
+	public static native void gpuTimes(long context, long[] out);
+
+	/** Fills {@code out} with passes committed, completed and failed. */
+	public static native void passCounts(long context, long[] out);
+}
