@@ -1,20 +1,19 @@
 # Olivine plan
 
-Draft 1, 2026-12-04. Sizes are relative (S, M, L) and there are no dates. Design, routes and budgets are in [DESIGN.md](DESIGN.md). **TV** means "to verify".
+Draft 1, 2026-12-04. Sizes are relative (S, M, L) and there are no dates. Design, routes and budgets are in [DESIGN.md](DESIGN.md). What each finished phase measured, and what was decided on it, is in [results/](results/). **TV** means "to verify".
 
 ## The benchmark
 
-The same in every phase.
+The same in every phase. Phases 0 and 1 each changed it; their notes are in their results.
 
 - **World.** Seed `-4801110353838028514`, world type Default, the game's own world generation with no world generation mods (decided 2026-12-04). The chunks along the route are generated once on 26.4 and the save is archived. Every run starts from a copy of it, so world generation never runs during a measurement.
-- **Route.** A fixed camera path flown in spectator mode by a dev-only driver: 20 s warm-up, then 120 s.
+- **Route.** A fixed camera path flown in spectator mode by a dev-only driver: one circle of radius 640 around the origin at y 160, 144 s per lap. A run first flies one lap at twice the route's speed, not recorded: without it the flight never looks at land it has left and the LOD has nothing to draw. Then a 20 s warm-up, then 120 s.
 - **Settings.** Vulkan backend, 2560 × 1600 window, render distance 12, simulation distance 8, Fancy preset (Improved Fog on, Improved Transparency off), vsync off, no frame limit, 4 GB heap, only Fabric API installed.
-- **Recorded per frame.** Frame time, LOD time on the render thread, LOD GPU time (Metal timestamps, read without waiting), RAM, Metal allocated bytes, disk bytes.
+- **Recorded per frame.** Frame time, LOD time on the render thread, LOD GPU time (Metal timestamps, read without waiting), RAM, Metal allocated bytes, disk bytes. Also the CPU time the render thread used, the wait for the next drawable, the GPU time of all the frame's command buffers, and the main-thread time spent copying chunks.
 - **Reported.** Median, p99 and maximum frame time; hitches (frames over twice the median); peak RAM and VRAM. Three runs, the middle one counts, next to a baseline with the renderer off.
-- **Phase 0 notes.** The route is one circle of radius 640 around the origin at y 160, 144 s per lap. On the dev Mac these settings do not free the frame rate: the display holds the game at 120 frames per second (the submit waits for the window's next drawable), and the three baseline runs differ by 0.23 ms in median frame time, so frame time cannot show an added cost of 0.2 ms. The driver therefore also records, per frame, the CPU time the render thread used, the wait for the next drawable, and the GPU time of all the frame's command buffers. A run is flown again when the game window loses focus or the display stops pacing the game, which then runs at 200 to 300 frames per second for a while. CPU time per frame is about 0.1 ms higher on battery than on mains power.
-- **Decided 2026-12-05.** With the benchmark as it is, added cost is judged by the render thread's CPU time and the GPU time, measured directly; frame time is still reported. Phase 1 also evaluates a change to the benchmark, such as a larger render distance, that takes the game under 120 frames per second so that frame time shows an added cost.
-- **Phase 1 notes.** Before the warm-up, every run now flies one lap of the route at twice the route's speed, not recorded. A run covers less than one lap, so without it the flight never looks at land it has left and the LOD has nothing to draw. The CSV gains the main-thread time spent copying chunks in each frame. The change to the benchmark was evaluated with the game alone, standing at four points of the route: it holds 120 frames per second at render distance 12, 16 and 24, and 116 to 120 at 32, the highest the game offers. A larger render distance does not take the game under 120 on the dev Mac.
-- **Decided 2026-12-05, phase 1.** The benchmark stays as it is. A later phase looks for another way to make frame time show a cost: something that takes the game under 120 frames per second, or lets it run above them.
+- **What judges a cost.** On the dev Mac these settings do not free the frame rate: the display holds the game at 120 frames per second, so frame time cannot show an added cost of 0.2 ms. Added cost is judged by the render thread's CPU time and the GPU time, measured directly; frame time is still reported (decided 2026-12-05).
+- **A run is flown again** when the game window loses focus or the display stops pacing the game, which then runs at 200 to 300 frames per second for a while. CPU time per frame is about 0.1 ms higher on battery than on mains power.
+- **Open.** The benchmark stays as it is (decided 2026-12-05, in phase 1). A later phase looks for another way to make frame time show a cost: something that takes the game under 120 frames per second, or lets it run above them. A larger render distance does not do it.
 
 ## Phase 0: foundations and the Metal experiment (M)
 
@@ -29,15 +28,7 @@ The same in every phase.
 
 Also recorded: which MoltenVK export path worked, and what route 3 and the plan B baseline cost.
 
-**Result, 2026-12-04.** Route 1 meets each written criterion on the dev Mac. The box shows in the game's frame and is hidden and hides as required at the four viewpoints. There is no full-frame copy, no `waitUntilCompleted` and no extra submit. Median frame time is 8.265 ms against 8.245 ms for the baseline, with 0 hitches in the middle run of each. Measured directly, route 1 adds 0.02 ms on the render thread and about 0.1 ms of GPU time per frame. Three things are left to your judgement:
-
-- The frame-time criterion could not tell a pass from a fail (see the benchmark's phase 0 notes); the direct measures stand in for it.
-- Hitches are too few to compare: 1 in the baseline's three runs, 2 in route 1's, and 10 in the twelve runs that draw with Metal against 4 in the fifteen that do not. All are single frames of 16.5 to 21.4 ms.
-- With route 1 a screenshot taken the way the game's screenshot key takes it saves the LOD alone. Route 3 and plan B do not have this.
-
-The export path that worked is `vkExportMetalObjectsEXT` found with `vkGetInstanceProcAddr`. Route 3 and plan B costs, and the cost per draw, are in DESIGN.md, section 3.
-
-**Decided 2026-12-05.** The project goes on with route 1. Plan B is not needed, and route 3 stays a fallback (open decision 3). The direct measures are accepted in place of the frame-time criterion (see the benchmark). Hitches are counted again in phase 1, whose exit criteria include them. The fix for route 1's effect on screenshots is built at the start of phase 1.
+**Done.** Route 1 met each written criterion on the dev Mac on 2026-12-04, and the project goes on with route 1 (decided 2026-12-05). The result, the three things it left to your judgement and the decisions are in [results/phase-0.md](results/phase-0.md).
 
 ## Phases 1 to 7
 
@@ -53,15 +44,7 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 | 6. Distribution (S) | Metadata, CI, store pages, automated uploads | A public alpha on both stores | A tag goes from CI to both stores with no manual step | Review delays | |
 | 7. Beta to 1.0 (M) | Fix reports, collect numbers from players' Macs, follow 26.4.x | The 1.0 release | Every 1.0 criterion below | Few reports from slower Macs | Other platforms, servers |
 
-**Phase 1 result, 2026-12-05.** Land that has been left stays visible beyond the render distance, in flat colours, out to the game's far plane. Three clean runs each of the baseline, the probe and the LOD on the dev Mac; the figures are the middle run's unless a range is given.
-
-- Capture: 0.003 ms per frame, 0.06 at p99, 0.11 at most. Inside the limit.
-- LOD on the render thread: 0.07 ms per frame, 0.15 to 0.23 at p99. Inside the limit.
-- LOD on the GPU: 1.98 ms for its own pass, 2.45 at p99, drawing 0.80 million quads per frame; the GPU time of the whole frame goes from 3.28 to 6.50 ms. With the render thread's part that is 2.7 ms at p99, under 3 ms as measured on the M4 Max. Against the gate DESIGN.md sets for this Mac (3 ms on the design target divided by 6, an assumed factor) the GPU part is four to five times too much.
-- Hitches: 0, 0 and 1 in the LOD's runs, 0 in each of the baseline's. Median frame time is 8.268 ms against 8.245, and p99 9.504 against 9.480.
-- The debug build checks that meshes are stored and pipelines compiled off the render thread, and that capture runs on it; the checks did not fire. The build refuses native code that waits for the GPU. This phase's code does not touch the disk.
-
-**Decided 2026-12-05.** Phase 1 is closed with the GPU limit not met. It is judged at the exit of phase 2, whose levels are the means to meet it.
+**Phase 1 is done** (2026-12-05), closed with the GPU limit not met. The limit is judged at the exit of phase 2, whose levels are the means to meet it (decided 2026-12-05). What it measured is in [results/phase-1.md](results/phase-1.md).
 
 ## Phase 6 in detail
 
