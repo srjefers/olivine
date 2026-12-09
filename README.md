@@ -62,7 +62,7 @@ The work is split into phases, each one ending with something you can see in the
 6. Distribution.
 7. Beta, then 1.0.
 
-The full plan, the exit criteria for each phase and the open decisions are in [docs/PLAN.md](docs/PLAN.md). The design behind it is in [docs/DESIGN.md](docs/DESIGN.md).
+The full plan, the exit criteria for each phase and the open decisions are in [docs/PLAN.md](docs/PLAN.md). The design behind it is in [docs/DESIGN.md](docs/DESIGN.md). Where the work stands is in [docs/STATUS.md](docs/STATUS.md), and what each finished phase measured is in [docs/results](docs/results).
 
 ## Test world
 

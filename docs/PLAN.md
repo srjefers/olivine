@@ -1,6 +1,35 @@
 # Olivine plan
 
-Draft 1, 2026-12-04. Sizes are relative (S, M, L) and there are no dates. Design, routes and budgets are in [DESIGN.md](DESIGN.md). What each finished phase measured, and what was decided on it, is in [results/](results/). **TV** means "to verify".
+Draft 1, 2026-12-04. Sizes are relative (S, M, L) and there are no dates. Design, routes and budgets are in [DESIGN.md](DESIGN.md). Where the work stands is in [STATUS.md](STATUS.md). What each finished phase measured, and what was decided on it, is in [results/](results/). **TV** means "to verify".
+
+## Sessions
+
+A session is one conversation with the AI coding tool, from an empty context to its end. The context has a limit. When it fills up, the tool replaces the conversation with a summary of it and goes on, and detail is lost each time. Nothing passes from one session to the next except what is written in the repository and in the tool's memory.
+
+**Measured, 2026-12-07.** A summary comes at about 370,000 tokens of context and a new session starts at about 50,000, so a session has room for about 320,000. Phase 0 added about 720,000 tokens and phase 1 about 500,000, both in one session that was summarised five times. The figures are in [the review](results/review-2026-12-07.md).
+
+**Rules, decided 2026-12-09.**
+
+1. A session does one piece of work: one of the sessions that the table below gives to a phase, to a round of fixes or to a feature. It does not start a second one, even with room left.
+2. A session starts by reading README.md, DESIGN.md, this plan and STATUS.md in full. From `results/` it reads only what its work needs. It reads code as it needs it.
+3. A session ends when its work is done. If the tool summarises the conversation first, the session finishes the step in hand, writes down where the work stands, and stops. What is left goes to a new session, and the table below is corrected.
+4. What a session finds outside its work, it writes into STATUS.md and does not fix, unless its own work cannot go on without it.
+5. Each step ends with a commit that builds. Each session ends by writing what it measured and what was decided into a file in `results/`, with the names of the benchmark runs, and by rewriting STATUS.md. A phase has one results file, and so has a round of fixes and a feature. DESIGN.md and this plan change only where the session checked or changed something. Of finished work the plan keeps one line and a link to its results.
+6. A phase has one branch for all its sessions, and so has a round of fixes and a feature. A session starts with the documents committed.
+7. A feature that is in no phase is written into this plan before it is built: what it is, what you can see, how it is judged done, and its sessions.
+8. Everything about the project is kept in the repository: what was built, measured and decided, and what comes next. The tool's memory keeps only how you want the work done. Memory belongs to one machine and is not versioned with the code, so the state of the project is never kept only there.
+
+| Work | Sessions | What each session does |
+|---|---|---|
+| Fixes before phase 2 | 2 | A: the cave rule, and the frame's GPU time. B: a failed pass, the mixins and the MoltenVK setting |
+| 2. Levels (M) | 3 | 1: the level pyramid and the selection by distance, drawn without holes between levels. 2: culling and the far plane. 3: the VRAM cap, the 30-minute loop, and the GPU limit carried over from phase 1 |
+| 3. Persistence (M) | 3 | 1: region files and the I/O thread, until the horizon is back after a restart. 2: the RAM and disk caps, and the loop. 3: world and dimension change |
+| 4. Looks (L) | 4 | 1: block textures. 2: tint and light. 3: fog and sky. 4: water, the terrain-to-LOD band and the chunk fade |
+| 5. Living world (M) | 3 | 1: block changes. 2: resource reload, resize, failures and inactive mode. 3: settings, other mods, and the scripted pass over every case |
+| 6. Distribution (S) | 1 | |
+| 7. Beta to 1.0 (M) | One for each batch of reports | |
+
+The counts are estimates (assumed), taken from phases 0 and 1. A phase of size M added 500,000 to 720,000 tokens, so it is planned as three sessions, each well inside the room of one. Phase 4 is larger and has four.
 
 ## The benchmark
 
@@ -46,6 +75,25 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 
 **Phase 1 is done** (2026-12-05), closed with the GPU limit not met. The limit is judged at the exit of phase 2, whose levels are the means to meet it (decided 2026-12-05). What it measured is in [results/phase-1.md](results/phase-1.md).
 
+## Fixes before phase 2
+
+Decided 2026-12-09, from the review of 2026-12-07. The findings are in [results/review-2026-12-07.md](results/review-2026-12-07.md), and the numbers below are its numbers. Results go to `results/fixes-before-phase-2.md`.
+
+**Session A: what is drawn and what is measured.**
+
+- *The cave rule (finding 1).* Today every empty block that no sky light reaches counts as rock. From now on a run of such blocks in a column is filled only when solid blocks close it above and below and it is no taller than a limit. The space under floating land has no floor near it, so it stays empty, and the land is drawn floating, with its underside. The session sets the limit and reports what it costs: a lower limit builds the inside of more caves, and a higher one gives a solid base to a platform that far above the ground.
+- *The frame's GPU time (finding 2).* Today the GPU times of the frame's command buffers are added up, and they can overlap. The figure becomes the time during which at least one of them was running. The benchmark reports both.
+
+It is done when an End island and a wide platform above the ground of the Overworld are drawn floating, in screenshots you accept; quads per frame, spans per column, heap per chunk and the pass's GPU time are reported next to phase 1's; and the frame's GPU time, for the baseline and for the LOD, is reported both ways.
+
+**Session B: failing without breaking the game.**
+
+- *A failed Metal pass (finding 3).* The LOD goes inactive, and what it changed in the game is put back: the game's pass clears again and screenshots are no longer deferred.
+- *The mixins (finding 4).* A target that is not found leaves Olivine inactive, and the game starts. The benchmark's timing hooks are applied only in a benchmark run. How Mixin allows both: TV.
+- *The MoltenVK setting (finding 5).* It is read at start, and Olivine is inactive when submits are not synchronous. How it is read: TV.
+
+It is done when each case has been forced once in the game, the game keeps running and the log says why Olivine is inactive; and the LOD's figures in the benchmark do not change.
+
 ## Phase 6 in detail
 
 - **Fabric metadata.** `fabric.mod.json`: id `olivine`, `"environment": "client"`, `depends` on `fabricloader >=0.20.1`, `minecraft ~26.4-` (plain `~26.4` rejects release candidates), `java >=25`, `fabric-api`; license, icon, source link.
@@ -84,3 +132,5 @@ The plan follows the recommended option until you say otherwise.
 | 11 | The game's chunk fade | | **Decided 2026-12-04:** skipped while Olivine is active, so new chunks do not flash over the LOD. The player's setting is not changed |
 | 12 | Dimensions | | **Decided 2026-12-04:** the Overworld and the End in 1.0; inactive in the Nether. Enclosed spaces (the Nether, large caves) are a later decision. The idea on record: build only part of the LOD there, not all of it |
 | 13 | Game version | | **Decided 2026-12-04:** 26.4.x until 1.0. Newer versions are ported after it |
+| 14 | Caves and floating land | | **Decided 2026-12-09:** dark empty space is filled only when solid blocks close it above and below within a limit, so floating land is drawn floating. Built in the fixes before phase 2 |
+| 15 | Automated tests | | **Decided 2026-12-09:** none for now. Changes are checked in the game and with the benchmark |
