@@ -1,6 +1,6 @@
 # Fixes before phase 2: results
 
-What the plan asked of this round is under "Fixes before phase 2" in [PLAN.md](../PLAN.md). The findings and their numbers are in the [review of 2026-12-07](review-2026-12-07.md). Session A is below. Session B adds its part when it is done.
+What the plan asked of this round is under "Fixes before phase 2" in [PLAN.md](../PLAN.md). The findings and their numbers are in the [review of 2026-12-07](review-2026-12-07.md). Session A is below, and session B after it.
 
 ## Session A, 2026-12-10: what is drawn and what is measured
 
@@ -83,3 +83,108 @@ Phase 1's sums were 3.28 and 6.50 ms; today's are 3.32 and 6.44.
 - Other limits, one run each: `20261210-184719-lod` (32), `20261210-185136-lod-cave4095` (none) and `20261210-185920-lod-cave16` (16). A limit other than the built-in one is set with `-Polivine.debug.caveLimit`.
 
 The raw files are in `run/bench/results/` on the dev Mac, which Git ignores.
+
+## Session B, 2026-12-10: failing without breaking the game
+
+On the same branch. Each case was forced once in the game on the dev Mac, standing at the benchmark's four viewpoints (`bench/bench.sh shots`). The launches are named under "Runs".
+
+### A mixin target that is not found (finding 4)
+
+**How Mixin allows it.** It does not, by itself. Read in the sources of the versions the game runs with, Mixin 0.8.7 (Fabric's 0.17.5) and MixinExtras 0.5.5:
+
+- An injector that injects fewer times than its `require` throws an `Error`, which stops the game whether the configuration is `required` or not. For `@WrapOperation` the count is made after all mixins are applied.
+- An injector with `require` 0 that finds nothing is skipped, and nothing reports it.
+- A mixin whose target class, shadow or accessor is missing stops the game in a `required` configuration. In one that is not, it is logged and skipped.
+- A configuration's plugin can name the mixins itself, and Mixin applies those.
+
+**What was built.** `game/Hooks` is the plugin of Olivine's mixin configuration, and it names the mixins. Before any is applied it reads their annotations and looks up every class, field, method and call they target in the game's code, as Mixin reads it. If one is missing no mixin is applied, the game starts as it does without Olivine, and the mod logs `Olivine is inactive:` with what was not found. The configuration is no longer `required` and no injector is, so Mixin does not stop the game on Olivine's account.
+
+The hooks that time the game's calls are now in mixins of their own, `MinecraftTimingMixin` and `VulkanCommandEncoderMixin`. The plugin names them only when the benchmark records frames (`bench/bench.sh run`). The log lists the mixins in use: four at the viewpoints, six in a flight.
+
+**Forced.** A mixin was pointed at something the game does not have, for one launch, and put back.
+
+| Changed for the launch | The log said | The game |
+|---|---|---|
+| `LevelRendererMixin` targets `lambda$addMainPass$9` | `no method lambda$addMainPass$9 in LevelRenderer` | Started, opened the world, took its four screenshots with no LOD in them, and quit when the driver told it to |
+| Three at once: the call `submit(I)V`, the accessor's field `backendGone`, the shadow field `levelRenderStateGone` | `no field backendGone of the same type in FrontendGpuDevice; no field levelRenderStateGone of the same kind in LevelRenderer; no call to CommandEncoder.submit in Minecraft.renderFrame` | The same |
+
+**What it does not cover.**
+
+- The check reads the game's code before any mod's mixin has changed it. If another mod removes a call that Olivine hooks, the check passes, the hook is missing and nothing says so.
+- Game code that Olivine calls outside its mixins is not checked. `fabric.mod.json` keeps Olivine out of other game versions.
+- The check knows the forms of annotation Olivine uses today. A mixin written in another form fails it until the form is added to `Hooks`, on purpose.
+- `LevelRendererMixin` still targets `lambda$addMainPass$0`. If the compiler gives that lambda another number, Olivine is inactive.
+
+### A failed Metal pass (finding 3), and the deferred screenshots (finding 9)
+
+**What was built.** The renderer asks every frame whether the GPU has finished a pass of the LOD with an error. When it has, the LOD goes inactive with Metal's reason in the log, and the game's main pass clears again from that frame on. The GPU reports a failure after the frame is gone, so the frames in between have loaded what the pass should have drawn. How many they are was not measured.
+
+Screenshots are put off to the end of their frame only while a pass of the LOD can come ahead of the game: there is a world the LOD covers, the renderer has not given up, and Improved Fog is on. Before, they were put off whenever the LOD was installed.
+
+**A pass could not be made to fail for real.** Six harmless misuses were tried in a Metal program outside the game: binding a buffer whose memory had been given back, drawing into a texture in that state and into a volatile one, copying out of such a texture and out of such a buffer, and loading and storing a memoryless texture. On the M4 Max every command buffer finished without an error. What is left, a pass that runs for seconds or reads memory it does not have, could disturb the game's own passes and was not tried. So the forced case starts where Metal reports the failure: `-Polivine.debug.failPass=n` counts the n-th pass as failed. What a real failure does to the game's own passes is not known. The program was not kept.
+
+**Forced.** Both launches record their screenshots during the tick, as the screenshot key does (`-Polivine.bench.earlyShots=true`).
+
+| Launch | The log said | Screenshots put off | The pictures |
+|---|---|---|---|
+| The LOD as it is | `LOD started` | 4 of 4 | Whole frames, with the LOD |
+| The first pass counted as failed | `Olivine is inactive: a Metal pass failed on the GPU: counted as failed by olivine.debug.failPass`, then `LOD inactive` | 0 of 4 | Whole frames, with no LOD and nothing left over where it was |
+
+After the failure the game went on at 120 frames per second and quit when the driver told it to.
+
+### The MoltenVK setting (finding 5)
+
+**How it is read.** In MoltenVK's source at the commit the game bundles (`4b715bd`, version 1.4.2):
+
+- A queue reads `synchronousQueueSubmits` once, when it is made. With it off, every submit is handed to a dispatch queue of MoltenVK's own. This is what the review read at a newer commit.
+- The setting is on by default, and the environment variable `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS` sets it.
+- `vkGetMoltenVKConfigurationMVK` gives the global configuration and copies as many bytes of it as it is asked for. The setting is its third 32-bit field. The bundled library exports the function.
+- A game can hand MoltenVK other settings with its instance, and those would not show in the global configuration. The game's classes name no such settings.
+
+**What was built.** The renderer reads the setting when it sets up. With it off, or when it cannot be read, the LOD is inactive. The benchmark's CSV now records the setting in its `moltenvk_export` line.
+
+**Forced.** One launch with `MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS=0`. The log said `MoltenVK submits: from a queue of its own` and `Olivine is inactive: MoltenVK is set to submit from a queue of its own (MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS is off), so the LOD could be drawn after the game's frame instead of before it`. The game itself ran with the setting off, at 120 frames per second, and took its four screenshots with no LOD. A launch without the variable said `MoltenVK submits: synchronous`.
+
+Whether the LOD really is drawn out of order with the setting off was not tried. The phase 0 experiment does not read the setting.
+
+### The benchmark
+
+Three clean flights of the LOD, the middle one of the three, with the lowest and highest in brackets. They were flown on battery power; session A's were flown on mains power.
+
+| Measure | Session A | Now |
+|---|---|---|
+| Quads per frame | 0.806 million, in 151 sections | 0.806 million, in 151 sections |
+| Quads held, and their Metal memory | 4.31 million, 80 MB | 4.31 million, 80 MB |
+| Heap of the columns | 66.8 MB for 7,351 chunks | 66.8 MB for 7,351 chunks |
+| The pass's GPU time | 1.97 ms (1.96 to 1.97) | 1.99 ms (1.96 to 2.00) |
+| The same at p99 | 2.73 ms (2.66 to 2.74) | 2.46 ms (2.44 to 2.47) |
+| The frame's GPU time, busy | 4.83 ms, 6.30 at p99 | 4.86 ms (4.81 to 4.90), 6.19 at p99 |
+| The frame's GPU time, added up | 6.44 ms, 8.32 at p99 | 6.50 ms (6.39 to 6.54), 8.24 at p99 |
+| The LOD on the render thread | 0.06 ms, 0.13 at p99 | 0.06 ms, 0.12 at p99 |
+| Capture | 0.003 ms, 0.06 at p99, 0.12 at most | 0.003 ms, 0.06 at p99, 0.11 at most |
+| A worker builds a chunk, and meshes a section | 0.6 ms, 1.3 ms | 0.6 ms, 1.3 ms |
+| Hitches | 0, 3 and 1 | 0, 1 and 1 |
+| Peak footprint | 4,637 MB (4,589 to 4,669) | 4,605 MB (4,604 to 4,637) |
+
+The LOD draws what it drew, and its costs are where they were, within what one flight differs from the next. In each flight every pass committed was completed and none failed: 26,333, 26,319 and 26,282. The columns for the game's blocking calls are filled, so the timing mixins are in place in a flight.
+
+The one figure that moved is the pass's p99: 0.27 ms lower than in session A, and where phase 1 had it (2.45). Nothing this session changed is on the GPU's path. A flight of the code as it was before the session was tried twice for comparison, and both were disturbed, so this is not settled by measurement.
+
+### Also seen
+
+- **A locked screen.** One of the launches with a broken mixin ran while the Mac's screen was locked. The game drew about a frame a second, and the launch took 21 minutes in place of 45 seconds. `bench/bench.sh` does not notice a locked screen.
+- **Flights the display did not pace.** One flight of the LOD was disturbed for most of its length, and the two flights of the earlier code for all of it: the game ran at about 213 frames per second. In those two the same pass, with the same quads, took 0.57 ms on the GPU, and the frame kept the GPU busy for 1.42 and 1.43 ms; paced, they take 1.99 and 4.86 ms. A guess, not followed: at 120 frames per second the GPU has little to do and runs slowly, and the paced figures measure that. It bears on the GPU limit that phase 2 has to judge.
+- **Three of the six flights were disturbed** this evening, against two of the eleven that session A names. What makes the display stop pacing the game is not known.
+
+### Left to your judgement
+
+- Whether the three flights are flown again on mains power before the round is closed. Assumed until you say: no. The plan puts the cost of battery power at 0.1 ms of CPU time per frame, and the figures above show no added cost even so.
+
+### Runs
+
+- At the viewpoints, with the LOD as it is: `20261210-201138-lod-hooks`, `20261210-220633-lod-early` (screenshots recorded during the tick) and `20261210-220847-lod-mvksync`.
+- Forced: `20261210-201239-lod-notarget1` and `20261210-201329-lod-notarget2` (mixin targets), `20261210-220714-lod-failpass` (a failed pass) and `20261210-220928-lod-mvkasync` (MoltenVK).
+- Flights of the LOD: `20261210-221021-lod`, `20261210-221804-lod` and `20261210-222207-lod`. Disturbed and not counted: `20261210-221412-lod`.
+- Flights of the earlier code, commit `990cbd0`, both disturbed: `20261210-222615-lod-before` and `20261210-223043-lod-before`.
+
+The logs and the raw files are in `run/bench/results/` on the dev Mac, and the screenshots in `run/screenshots/` under the same names. Git ignores both.

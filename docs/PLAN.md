@@ -81,13 +81,7 @@ Decided 2026-12-09, from the review of 2026-12-07. The findings are in [results/
 
 **Session A is done** (2026-12-10), with its screenshots accepted. The cave rule fills a dark run only when it is closed above and below and at most 64 blocks tall, and the benchmark reports the frame's GPU time both ways. What it measured is in [results/fixes-before-phase-2.md](results/fixes-before-phase-2.md).
 
-**Session B: failing without breaking the game.**
-
-- *A failed Metal pass (finding 3).* The LOD goes inactive, and what it changed in the game is put back: the game's pass clears again and screenshots are no longer deferred.
-- *The mixins (finding 4).* A target that is not found leaves Olivine inactive, and the game starts. The benchmark's timing hooks are applied only in a benchmark run. How Mixin allows both: TV.
-- *The MoltenVK setting (finding 5).* It is read at start, and Olivine is inactive when submits are not synchronous. How it is read: TV.
-
-It is done when each case has been forced once in the game, the game keeps running and the log says why Olivine is inactive; and the LOD's figures in the benchmark do not change.
+**Session B is done** (2026-12-10). A mixin target that is not found, a Metal pass that fails and MoltenVK set not to submit synchronously each leave Olivine inactive with the reason in the log, and the game goes on. Each was forced once in the game, the failed pass by a debug switch. What it checked and measured is in [results/fixes-before-phase-2.md](results/fixes-before-phase-2.md).
 
 ## Phase 6 in detail
 
