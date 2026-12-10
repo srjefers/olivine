@@ -206,6 +206,8 @@ public final class Lod {
 		return "chunks_copied=" + capture.copied + " unlit=" + capture.copiedUnlit + " at_unload=" + capture.copiedAtUnload + " dropped_at_unload=" + capture.droppedAtUnload
 			+ " forgotten=" + capture.forgotten + " max_copy_us=" + capture.maxCopyNs / 1000L
 			+ " chunks_built=" + built.get() + " build_avg_us=" + buildNs.get() / Math.max(1L, built.get()) / 1000L
+			+ " cave_limit=" + ColumnBuilder.CAVE_LIMIT + " store_chunks=" + store.chunkCount() + " spans=" + store.spanCount()
+			+ " heap_bytes=" + store.bytes()
 			+ " meshes=" + meshed.get() + " mesh_avg_us=" + meshNs.get() / Math.max(1L, meshed.get()) / 1000L
 			+ " mesh_max_us=" + maxMeshNs.get() / 1000L + " worker_errors=" + workerErrors.get();
 	}

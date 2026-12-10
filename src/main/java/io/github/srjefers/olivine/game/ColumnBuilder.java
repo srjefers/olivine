@@ -18,18 +18,36 @@ import net.minecraft.world.level.chunk.PalettedContainer;
  * that is closed in on all sides stays in the span above it, whatever it is
  * made of, so flat ground costs one span per column.
  *
- * <p>An empty block that no sky light reaches is a cave. It cannot be seen
- * from far away, so it counts as closed-in rock. Without this every cave
- * would be meshed. In a dimension without sky light nothing is filled.
+ * <p>Empty blocks that no sky light reaches are dark. A run of them in a
+ * column is a cave when a block lies right above it, another right below
+ * it, and it is no taller than {@link #CAVE_LIMIT}. A cave cannot be seen
+ * from far away, so it counts as closed-in rock; without this every cave
+ * would be meshed. A dark run that is taller, or has nothing under it, is
+ * the space under floating land or under a wide roof. It stays empty, and
+ * what is above it is drawn floating, with its underside. In a dimension
+ * without sky light nothing is filled.
  */
 public final class ColumnBuilder {
-	/** An empty block that is lit by the sky, or any empty block where sky light is not known. */
+	/**
+	 * The tallest run of dark empty blocks that is filled as a cave. Lower,
+	 * and the insides of more caves are built; higher, and a wide platform
+	 * that far above the ground gets a solid base.
+	 */
+	public static final int CAVE_LIMIT = Integer.getInteger("olivine.debug.caveLimit", 32);
+
+	/** An empty block that is not part of a cave, or any empty block where sky light is not known. */
 	private static final int OPEN = -1;
-	/** An empty block that no sky light reaches. */
+	/** An empty block inside a cave. */
 	private static final int FILLED = Integer.MIN_VALUE;
 	// A cover block with state number n is stored as -2 - n. Any other value is the state number of a solid block.
 
+	// What fillCaves knows about each column while it walks down: one of the two values below, or the
+	// height of the highest block of a dark run that has a block right above it.
+	private static final int BLOCK_ABOVE = -1;
+	private static final int NO_ROOF = -2;
+
 	private int[] cells = new int[0];
+	private final int[] above = new int[ChunkColumns.SIZE * ChunkColumns.SIZE];
 	private final long[] column = new long[ChunkColumns.MAX_SPANS];
 	private long[] out = new long[2048];
 
@@ -103,27 +121,46 @@ public final class ColumnBuilder {
 		}
 	}
 
+	/** Marks the caves of every column as {@link #FILLED}. Goes through the chunk from the top down, one layer at a time. */
 	private void fillCaves(int sections) {
-		for (int s = 0; s < sections; s++) {
+		int[] above = this.above;
+		// Nothing lies above the top of the world, so a dark run that starts there has no roof.
+		Arrays.fill(above, NO_ROOF);
+		for (int s = sections - 1; s >= 0; s--) {
 			int lightSection = s + this.lightBelow;
 			DataLayer layer = this.skyLayer(lightSection);
-			if (layer == null) {
-				// No data here or anywhere above: full sky light, nothing to fill.
-				continue;
-			}
 			// A section without data of its own takes the bottom layer of the first one above that has some.
 			boolean borrowed = lightSection < 0 || lightSection >= this.sky.length || this.sky[lightSection] == null;
-			int i = s * 4096;
-			for (int y = 0; y < 16; y++) {
-				for (int z = 0; z < 16; z++) {
-					for (int x = 0; x < 16; x++, i++) {
-						if (this.cells[i] < 0 && layer.get(x, borrowed ? 0 : y, z) == 0) {
-							this.cells[i] = FILLED;
+			for (int y = 15; y >= 0; y--) {
+				if (layer == null && y < 15 && y > 0) {
+					// No data here or anywhere above: full sky light, so no block of this section is dark.
+					// Its top layer ends the runs that reach it and its bottom layer is what lies above
+					// the next section; the layers between change nothing.
+					continue;
+				}
+				int blockY = s * 16 + y;
+				int i = blockY * 256;
+				int lightY = borrowed ? 0 : y;
+				for (int c = 0; c < 256; c++, i++) {
+					int cell = this.cells[i];
+					if (cell < 0 && layer != null && layer.get(c & 15, lightY, c >> 4) == 0) {
+						if (above[c] == BLOCK_ABOVE) {
+							above[c] = blockY;
+						}
+						continue;
+					}
+					int top = above[c];
+					if (top >= 0 && cell >= 0 && top - blockY <= CAVE_LIMIT) {
+						// A dark run with a block above it ends on a block: a cave.
+						for (int j = i + 256, last = top * 256 + c; j <= last; j += 256) {
+							this.cells[j] = FILLED;
 						}
 					}
+					above[c] = cell >= 0 ? BLOCK_ABOVE : NO_ROOF;
 				}
 			}
 		}
+		// A run still open here reaches the bottom of the world with nothing under it, and stays empty.
 	}
 
 	/** The sky light data that applies to a light section, as the game resolves it; null means full light. */
