@@ -28,7 +28,7 @@ A run of dark empty blocks in a column is now filled only when a block lies righ
 | 32 | 4.42 | 9.41 KB | 4.53 million | 0.843 million | 2.06 ms |
 | 16 | 4.57 | 9.70 KB | 5.13 million | 0.940 million | 2.21 ms |
 
-A limit of 64 costs nothing that the benchmark can show: half a percent more quads than no limit at all. A limit of 32 costs 5% more quads and GPU time, and 16 costs 17% more quads and 12% more GPU time. The GPU time of the pass is already over its limit, so the session set 64. With it, a platform wider than about 30 blocks keeps a solid base under its middle when it is 64 blocks or less above the ground. A limit of 48 was not measured.
+A limit of 64 costs nothing that the benchmark can show: half a percent more quads than no limit at all. A limit of 32 costs 5% more quads and GPU time, and 16 costs 17% more quads and 12% more GPU time. The GPU time of the pass is already over its limit, so the limit is 64. With it, a platform wider than about 30 blocks keeps a solid base under its middle when it is 64 blocks or less above the ground. A limit of 48 was not measured.
 
 **Next to phase 1,** with the limit at 64:
 
@@ -67,10 +67,13 @@ Phase 1's sums were 3.28 and 6.50 ms; today's are 3.32 and 6.44.
 - **Memory.** The process's footprint peaks at 4,637 MB (4,589 to 4,669), against 4,589 MB in phase 1 (4,544 to 4,590). The columns' heap and the Metal memory did not grow. Not followed.
 - **Two runs of the probe were disturbed** and do not count: the display stopped pacing the game in both.
 
+### Decided 2026-12-10
+
+- The eight screenshots are accepted, and session A is done.
+- The limit stays at 64 blocks. At 32 the lower platform of the scene would float too, for 5% more quads and GPU time.
+
 ### Left to your judgement
 
-- Whether the eight screenshots are accepted. Session A is done only then.
-- Whether the limit stays at 64. At 32 the lower platform of the scene would float too, for 5% more quads and GPU time.
 - Which figure judges the LOD's GPU cost at the exit of phase 2: the pass's own time (1.97 ms) or what it adds to the frame's busy time (1.51 ms). Assumed until you say: the pass's own time, as in phase 1.
 
 ### Runs

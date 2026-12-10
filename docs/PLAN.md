@@ -79,7 +79,7 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 
 Decided 2026-12-09, from the review of 2026-12-07. The findings are in [results/review-2026-12-07.md](results/review-2026-12-07.md), and the numbers below are its numbers. Results go to `results/fixes-before-phase-2.md`.
 
-**Session A: what is drawn and what is measured.** Built and measured on 2026-12-10; the screenshots wait for you. The cave rule fills a dark run only when it is closed above and below and at most 64 blocks tall, and the benchmark reports the frame's GPU time both ways. What it measured is in [results/fixes-before-phase-2.md](results/fixes-before-phase-2.md).
+**Session A is done** (2026-12-10), with its screenshots accepted. The cave rule fills a dark run only when it is closed above and below and at most 64 blocks tall, and the benchmark reports the frame's GPU time both ways. What it measured is in [results/fixes-before-phase-2.md](results/fixes-before-phase-2.md).
 
 **Session B: failing without breaking the game.**
 
@@ -127,5 +127,5 @@ The plan follows the recommended option until you say otherwise.
 | 11 | The game's chunk fade | | **Decided 2026-12-04:** skipped while Olivine is active, so new chunks do not flash over the LOD. The player's setting is not changed |
 | 12 | Dimensions | | **Decided 2026-12-04:** the Overworld and the End in 1.0; inactive in the Nether. Enclosed spaces (the Nether, large caves) are a later decision. The idea on record: build only part of the LOD there, not all of it |
 | 13 | Game version | | **Decided 2026-12-04:** 26.4.x until 1.0. Newer versions are ported after it |
-| 14 | Caves and floating land | | **Decided 2026-12-09:** dark empty space is filled only when solid blocks close it above and below within a limit, so floating land is drawn floating. Built in the fixes before phase 2, with the limit at 64 blocks (assumed: the session set it, and 32 is the other candidate) |
+| 14 | Caves and floating land | | **Decided 2026-12-09:** dark empty space is filled only when solid blocks close it above and below within a limit, so floating land is drawn floating. Built in the fixes before phase 2, with the limit at 64 blocks (decided 2026-12-10) |
 | 15 | Automated tests | | **Decided 2026-12-09:** none for now. Changes are checked in the game and with the benchmark |

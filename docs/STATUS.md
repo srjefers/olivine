@@ -7,16 +7,15 @@ Rewritten at the end of every session; the rules are under "Sessions" in [PLAN.m
 - **Phase 0**, foundations and the Metal experiment. Merged into `develop` and `main`. [Results](results/phase-0.md).
 - **Phase 1**, the first LOD. Merged into `develop` on 2026-12-10 by pull request 3. [Results](results/phase-1.md).
 - **Review of phases 0 and 1**, 2026-12-07. [What it checked and found](results/review-2026-12-07.md).
-- **Fixes before phase 2, session A**, 2026-12-10: the cave rule and the frame's GPU time. Built and measured on the branch `jefers/fixes-before-phase-2`, which is not pushed. Its screenshots wait for you. [Results](results/fixes-before-phase-2.md).
+- **Fixes before phase 2, session A**, 2026-12-10: the cave rule and the frame's GPU time. On the branch `jefers/fixes-before-phase-2`, which is not pushed. You accepted its screenshots and kept the cave limit at 64 blocks. [Results](results/fixes-before-phase-2.md).
 
 ## Next
 
 A session takes the first item that is not yours. If an item of yours comes before it and is not done, the session says so and stops.
 
 1. Yours: `develop` goes into `main` by pull request 4, which is open.
-2. Yours: look at the eight screenshots of session A in `run/screenshots/fixes/` and accept them or not, and say whether the cave limit stays at 64 blocks. At 64 a wide platform that is 64 blocks or less above the ground keeps a solid base under its middle; at 32 only one that is 32 or less does, for 5% more quads and GPU time.
-3. Fixes before phase 2, session B: a failed pass, the mixins and the MoltenVK setting. On the same branch.
-4. Phase 2, session 1: the level pyramid and the selection by distance.
+2. Fixes before phase 2, session B: a failed pass, the mixins and the MoltenVK setting. On the same branch.
+3. Phase 2, session 1: the level pyramid and the selection by distance.
 
 ## Carried over
 
