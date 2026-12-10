@@ -7,13 +7,13 @@ Rewritten at the end of every session; the rules are under "Sessions" in [PLAN.m
 - **Phase 0**, foundations and the Metal experiment. Merged into `develop` and `main`. [Results](results/phase-0.md).
 - **Phase 1**, the first LOD. Merged into `develop` by pull request 3 and into `main` by pull request 4, both on 2026-12-10. [Results](results/phase-1.md).
 - **Review of phases 0 and 1**, 2026-12-07. [What it checked and found](results/review-2026-12-07.md).
-- **Fixes before phase 2**, both sessions, 2026-12-10. A: the cave rule and the frame's GPU time. B: a mixin target that is not found, a Metal pass that fails and MoltenVK set not to submit synchronously each leave Olivine inactive, and the game goes on. On the branch `jefers/fixes-before-phase-2`, pushed on 2026-12-10, with no pull request yet. [Results](results/fixes-before-phase-2.md).
+- **Fixes before phase 2**, both sessions, 2026-12-10. A: the cave rule and the frame's GPU time. B: a mixin target that is not found, a Metal pass that fails and MoltenVK set not to submit synchronously each leave Olivine inactive, and the game goes on. On the branch `jefers/fixes-before-phase-2`, which pull request 5 takes into `develop`; it is open. [Results](results/fixes-before-phase-2.md).
 
 ## Next
 
 A session takes the first item that is not yours. If an item of yours comes before it and is not done, the session says so and stops.
 
-1. Yours: the branch `jefers/fixes-before-phase-2` goes into `develop` by pull request, and `develop` into `main`. The branch is pushed. The pull requests are opened when you ask, and you merge them.
+1. Yours: pull request 5 takes the branch `jefers/fixes-before-phase-2` into `develop`, and you merge it. Then `develop` goes into `main` by a pull request of its own, opened when you ask.
 2. Phase 2, session 1: the level pyramid and the selection by distance.
 
 ## Yours to say
