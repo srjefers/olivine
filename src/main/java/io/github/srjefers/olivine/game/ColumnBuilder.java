@@ -31,9 +31,11 @@ public final class ColumnBuilder {
 	/**
 	 * The tallest run of dark empty blocks that is filled as a cave. Lower,
 	 * and the insides of more caves are built; higher, and a wide platform
-	 * that far above the ground gets a solid base.
+	 * that far above the ground gets a solid base. In the benchmark 64 costs
+	 * the same as no limit at all, 32 costs 5% more quads and 16 costs 17%;
+	 * the figures are in docs/results/fixes-before-phase-2.md.
 	 */
-	public static final int CAVE_LIMIT = Integer.getInteger("olivine.debug.caveLimit", 32);
+	public static final int CAVE_LIMIT = Integer.getInteger("olivine.debug.caveLimit", 64);
 
 	/** An empty block that is not part of a cave, or any empty block where sky light is not known. */
 	private static final int OPEN = -1;

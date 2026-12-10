@@ -25,21 +25,22 @@ final class Scenes {
 	/**
 	 * Two platforms of 64 x 64 blocks over flat land beside the route, where
 	 * the ground is 63 to 70 high. No sky light reaches the ground under the
-	 * middle of a platform that wide. One is some 65 blocks above the ground
-	 * and one some 18.
+	 * middle of a platform that wide. One is some 95 blocks above the ground,
+	 * more than the cave limit, and is drawn floating. The other is some 45
+	 * above it, less than the limit, and keeps a solid base under its middle.
 	 */
 	private static List<BenchDriver.Stop> platforms() {
-		Route.Pose site = new Route.Pose(208.5, 170.0, -560.5, 0.0F, 60.0F);
+		Route.Pose site = new Route.Pose(208.5, 200.0, -560.5, 0.0F, 60.0F);
 		return List.of(
 			new BenchDriver.Stop("site", site, false,
-				"fill 176 130 -648 239 130 -585 minecraft:oak_planks",
-				"fill 176 84 -542 239 84 -479 minecraft:oak_planks"),
+				"fill 176 160 -648 239 160 -585 minecraft:oak_planks",
+				"fill 176 110 -542 239 110 -479 minecraft:oak_planks"),
 			new BenchDriver.Stop("away", Route.at(0), false),
 			new BenchDriver.Stop("site-again", site, false),
-			// From over the water to the east, below the high platform and just above the low one.
-			new BenchDriver.Stop("platforms-east", new Route.Pose(470.5, 90.0, -640.5, 75.0F, -4.0F), true),
+			// From over the water to the east, below both platforms.
+			new BenchDriver.Stop("platforms-east", new Route.Pose(470.5, 90.0, -640.5, 75.0F, -8.0F), true),
 			// From just over the water, looking up at the high one.
-			new BenchDriver.Stop("platforms-low", new Route.Pose(448.5, 66.0, -664.5, 79.0F, -12.0F), true));
+			new BenchDriver.Stop("platforms-low", new Route.Pose(448.5, 66.0, -664.5, 79.0F, -14.0F), true));
 	}
 
 	/**
