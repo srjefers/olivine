@@ -152,7 +152,8 @@ public final class Experiment {
 		}
 		Olivine.LOG.info("Phase 0 experiment on: mode={} draws={}", MODE, DRAWS);
 		MainPass.setDrawer(Experiment::beforeMainPass);
-		LateScreenshots.setDrawsAhead(MODE == Mode.ROUTE1 && !Boolean.getBoolean("olivine.experiment.earlyScreenshots"));
+		boolean ahead = MODE == Mode.ROUTE1 && !Boolean.getBoolean("olivine.experiment.earlyScreenshots");
+		LateScreenshots.setDrawsAhead(() -> ahead);
 		BenchDriver.rendererInfo = Experiment::describe;
 		BenchDriver.metalBytes = () -> export == null ? -1L : MetalNative.deviceAllocatedBytes(export.mtlDevice);
 		BenchDriver.lodGpuNsByFrame = () -> {

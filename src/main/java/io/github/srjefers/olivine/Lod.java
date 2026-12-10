@@ -102,7 +102,7 @@ public final class Lod {
 		BenchDriver.lodIdle = Lod::idle;
 		MainPass.setDrawer(renderer);
 		// The LOD pass runs ahead of the frame, so screenshots asked for early in a frame are taken at its end.
-		LateScreenshots.setDrawsAhead(true);
+		LateScreenshots.setDrawsAhead(Lod::drawsAhead);
 		ClientChunkEvents.CHUNK_LOAD.register((chunkLevel, chunk) -> {
 			if (chunkLevel != seen) {
 				enter(chunkLevel);
@@ -122,6 +122,15 @@ public final class Lod {
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> enter(null));
 		FrameHooks.setFrameTask(Lod::frame);
 		workers.start();
+	}
+
+	/**
+	 * True while a pass of the LOD may come ahead of the game's frame: there is
+	 * a world the LOD covers, the renderer has not given up, and Improved Fog
+	 * is on, without which nothing is drawn. Main thread.
+	 */
+	private static boolean drawsAhead() {
+		return level != null && renderer.failure() == null && Minecraft.getInstance().options.improvedFog().get();
 	}
 
 	/** Starts over for another world or dimension, or for none. Main thread. */

@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.device.DeviceInfo;
 import io.github.srjefers.olivine.Olivine;
 import io.github.srjefers.olivine.game.FrameHooks;
 import io.github.srjefers.olivine.game.Hooks;
+import io.github.srjefers.olivine.game.LateScreenshots;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -374,7 +375,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	private void takeShots(Minecraft mc) {
 		if (this.stopIndex >= this.stops.size()) {
-			Olivine.LOG.info("BENCH SHOTS DONE: {} screenshots", this.stops.size());
+			Olivine.LOG.info("BENCH SHOTS DONE: {} screenshots, {} put off to the end of their frame",
+				this.stops.size(), LateScreenshots.putOffCount());
 			this.to(Phase.FINISHING);
 			return;
 		}
