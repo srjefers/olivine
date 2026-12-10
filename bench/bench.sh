@@ -5,6 +5,7 @@
 #   bench/bench.sh generate [-P...]        create the test world and archive it
 #   bench/bench.sh extend [-P...]          generate around viewpoints added later
 #   bench/bench.sh shots <variant> [-P...] screenshots at the fixed viewpoints
+#   bench/bench.sh scene <name> <variant>  screenshots of a scene: platforms or end
 #   bench/bench.sh run <variant> [-P...]   one measured flight, one CSV
 #
 # A variant is baseline (nothing of Olivine's runs), lod (the LOD is on), or one
@@ -60,7 +61,7 @@ game() {
 }
 
 mode=$1
-[ -n "$mode" ] || { sed -n '2,14p' "$0"; exit 1; }
+[ -n "$mode" ] || { sed -n '2,15p' "$0"; exit 1; }
 shift
 mkdir -p "$RESULTS"
 stamp=$(date +%Y%m%d-%H%M%S)
@@ -87,7 +88,15 @@ extend)
 	rsync -a --delete --exclude session.lock "$SAVE/" "$ARCHIVE/"
 	echo "archived $(count_chunks "$ARCHIVE") chunks in $ARCHIVE"
 	;;
-shots|run)
+shots|run|scene)
+	scene=
+	if [ "$mode" = scene ]; then
+		# A scene is played like the fixed viewpoints, in a copy of the archived world that is thrown away.
+		scene=$1
+		[ -n "$scene" ] || { echo "which scene?"; exit 1; }
+		shift
+		mode=shots
+	fi
 	variant=$1
 	[ -n "$variant" ] || { echo "which variant?"; exit 1; }
 	shift
@@ -106,6 +115,7 @@ shots|run)
 	# A measured flight comes after one lap of the route that is not recorded, so that
 	# it looks at land the game has already left. Every variant flies it.
 	[ "$mode" = run ] && props+=(-Polivine.bench.prelap=true)
+	[ -n "$scene" ] && props+=(-Polivine.bench.scene=$scene)
 	rsync -a --delete "$ARCHIVE/" "$SAVE/"
 	before=$(count_chunks "$SAVE")
 	out=bench/results/$stamp-$variant.csv

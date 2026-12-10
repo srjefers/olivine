@@ -50,8 +50,20 @@ import net.minecraft.world.phys.Vec3;
 public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.FrameListener {
 	private enum Phase { BOOT, ENTERING, STOPS, PRELAP, SETTLE, FLY, SHOTS, FINISHING, DONE }
 
-	/** One place the driver goes to and waits at. */
-	private record Stop(String name, Route.Pose pose) { }
+	/**
+	 * One place the driver goes to and waits at.
+	 *
+	 * @param shot whether SHOTS takes a screenshot here
+	 * @param commands run on the server once the chunks here have settled
+	 */
+	record Stop(String name, Route.Pose pose, boolean shot, String... commands) {
+		Stop(String name, Route.Pose pose) {
+			this(name, pose, true);
+		}
+	}
+
+	/** After a stop's commands the driver waits this many ticks: a change of dimension or of light has to reach the client. */
+	private static final int COMMAND_WAIT_TICKS = 200;
 
 	/** Frames recorded per run at most; about 20 MB of arrays. */
 	private static final int LOG_CAPACITY = 400_000;
@@ -360,15 +372,31 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			this.to(Phase.FINISHING);
 			return;
 		}
+		if (mc.player == null || mc.level == null || mc.gui.screen() != null) {
+			// Between two dimensions.
+			return;
+		}
 		Stop stop = this.stops.get(this.stopIndex);
 		place(mc.player, stop.pose(), true);
-		if (this.afterSettleTicks == 0 && !this.chunksSettled(mc, 60, 40, 20 * 90, true)) {
+		if (this.afterSettleTicks == 0
+			&& (!this.chunksSettled(mc, 60, 40, 20 * 90, true) || !lodIdle.getAsBoolean() && this.settleTicks < 20 * 90)) {
 			return;
 		}
 		this.afterSettleTicks++;
 		if (this.afterSettleTicks == 1) {
 			this.stillFrames = 0;
 			this.stillStartNs = System.nanoTime();
+			if (stop.commands().length > 0) {
+				Olivine.LOG.info("Stop {}: running {} commands", stop.name(), stop.commands().length);
+				this.runServerCommands(mc, stop.commands());
+			}
+		}
+		if (!stop.shot()) {
+			if (this.afterSettleTicks >= (stop.commands().length > 0 ? COMMAND_WAIT_TICKS : 20)) {
+				this.stopIndex++;
+				this.startStop(mc);
+			}
+			return;
 		}
 		if (this.afterSettleTicks == 60) {
 			// The frame rate standing still here, for comparing settings.
@@ -426,8 +454,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.settleTicks++;
 		this.lastChunkCount = missing;
 		IntegratedServer server = mc.getSingleplayerServer();
+		ServerLevel serverLevel = server == null ? null : server.getLevel(mc.level.dimension());
 		// A count read from another thread; good enough to see that the server has no chunk work left.
-		boolean serverIdle = server == null || server.overworld().getChunkSource().getPendingTasksCount() == 0;
+		boolean serverIdle = serverLevel == null || serverLevel.getChunkSource().getPendingTasksCount() == 0;
 		if (missing == 0 && serverIdle) {
 			this.stableTicks++;
 		} else {
@@ -622,6 +651,10 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	private static List<Stop> poses() {
 		List<Stop> list = new ArrayList<>();
+		if (!BenchConfig.SCENE.isBlank() && BenchConfig.MODE == BenchConfig.Mode.SHOTS) {
+			list.addAll(Scenes.stops(BenchConfig.SCENE));
+			return list;
+		}
 		if (BenchConfig.ROUTE_POSES > 0) {
 			for (int i = 0; i < BenchConfig.ROUTE_POSES; i++) {
 				list.add(new Stop("route-" + i, Route.at(i * Route.LOOP_TICKS / BenchConfig.ROUTE_POSES)));
