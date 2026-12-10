@@ -4,6 +4,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.device.DeviceInfo;
 import io.github.srjefers.olivine.Olivine;
 import io.github.srjefers.olivine.game.FrameHooks;
+import io.github.srjefers.olivine.game.Hooks;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -252,6 +253,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			this.fail(mc, "the graphics backend is " + device.backendName() + ", not Vulkan");
 			return;
 		}
+		if (BenchConfig.MODE == BenchConfig.Mode.RUN && Hooks.failure() != null) {
+			// Frames are counted and timed by the hooks.
+			this.fail(mc, "no frame can be recorded: " + Hooks.failure());
+			return;
+		}
 
 		File saveDir = new File(new File(mc.gameDirectory, "saves"), BenchConfig.WORLD);
 		if (BenchConfig.MODE == BenchConfig.Mode.GENERATE && !BenchConfig.EXTEND) {
@@ -407,8 +413,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 		if (this.afterSettleTicks == 60) {
 			String file = BenchConfig.VARIANT + "-" + stop.name() + ".png";
-			if (BenchConfig.EARLY_SHOTS) {
+			if (BenchConfig.EARLY_SHOTS || Hooks.failure() != null) {
 				// The way the game's own screenshot key does it: the copy is recorded before this frame's level is drawn.
+				// It is also the only way left when Olivine's hooks are not in the game.
 				Screenshot.grab(mc.gameDirectory, file, mc.gameRenderer.mainRenderTarget(), 1, message -> { });
 			} else {
 				this.pendingShot = file;
