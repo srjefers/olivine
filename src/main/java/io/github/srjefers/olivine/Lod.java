@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicLongArray;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -33,6 +34,11 @@ import net.minecraft.world.level.Level;
 /**
  * The LOD as a whole: it connects the game's chunk events to the capture,
  * the capture to the workers, and the workers to the store and the renderer.
+ *
+ * <p>A captured chunk is built into columns of every level, and the section
+ * it lies in is meshed again at every level. A section of level 0 is meshed
+ * at once. A coarser one covers up to 64 x 64 chunks and each of them
+ * changes it, so its mesh waits a moment for the chunks that follow.
  *
  * <p>Everything here is for one world at a time. Leaving the world or
  * changing dimension throws the LOD away; nothing is kept on disk yet.
@@ -46,6 +52,8 @@ public final class Lod {
 	/** The capture pauses while this many chunks wait for a worker. */
 	private static final int MAX_WAITING_BUILDS = 1024;
 	private static final long LOG_EVERY_NS = 5_000_000_000L;
+	/** A section of level 1 is meshed this long after a chunk changed it; each level above waits twice as long as the one below. */
+	private static final long MESH_DELAY_NS = 250_000_000L;
 
 	/** What one worker thread keeps between jobs. */
 	private static final class Bench {
@@ -67,6 +75,8 @@ public final class Lod {
 	private static final AtomicLong meshNs = new AtomicLong();
 	private static final AtomicLong meshed = new AtomicLong();
 	private static final AtomicLong maxMeshNs = new AtomicLong();
+	private static final AtomicLongArray meshNsByLevel = new AtomicLongArray(ChunkColumns.LEVELS);
+	private static final AtomicLongArray meshedByLevel = new AtomicLongArray(ChunkColumns.LEVELS);
 	private static final AtomicLong workerErrors = new AtomicLong();
 
 	private static Workers<ChunkSnapshot> workers;
@@ -192,14 +202,14 @@ public final class Lod {
 		Olivine.LOG.info(
 			"LOD state: copied={} (unlit={} atUnload={} droppedAtUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
 				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | "
-				+ "meshes waiting={} done={} avg={}us max={}us | drawn sections={} of {} draws={} quads={} of {} arena={}MB refused={} "
+				+ "meshes waiting={} done={} ({} by level) avg={}us ({}) max={}us | drawn sections={} of {} draws={} quads={} of {} arena={}MB refused={} "
 				+ "gpu avg={}us max={}us | worker errors={}",
 			capture.copied, capture.copiedUnlit, capture.copiedAtUnload, capture.droppedAtUnload, capture.forgotten, capture.waiting(),
 			capture.copyNs / copies / 1000L, capture.maxCopyNs / 1000L, String.format("%.1f", (double) capture.waitedFrames / copies),
 			workers.waitingBuilds(), buildNs.get() / builds / 1000L,
 			store.chunkCount(), store.spanCount(), String.format("%.2f", store.spanCount() / Math.max(1.0, store.chunkCount() * 256.0)),
 			store.bytes() / 1024L,
-			workers.waitingMeshes() + parked.size(), meshed.get(), meshNs.get() / meshes / 1000L, maxMeshNs.get() / 1000L,
+			workers.waitingMeshes() + parked.size(), meshed.get(), byLevel(false), meshNs.get() / meshes / 1000L, byLevel(true), maxMeshNs.get() / 1000L,
 			renderer.lastSections(), renderer.sectionCount(), renderer.lastDraws(), renderer.lastQuads(), renderer.quadCount(),
 			arena == null ? 0L : arena.bytesReserved() >> 20, arena == null ? 0L : arena.refused(),
 			gpu[1] == 0L ? 0L : gpu[0] / gpu[1] / 1000L, gpu[2] / 1000L, workerErrors.get());
@@ -216,9 +226,20 @@ public final class Lod {
 			+ " forgotten=" + capture.forgotten + " max_copy_us=" + capture.maxCopyNs / 1000L
 			+ " chunks_built=" + built.get() + " build_avg_us=" + buildNs.get() / Math.max(1L, built.get()) / 1000L
 			+ " cave_limit=" + ColumnBuilder.CAVE_LIMIT + " store_chunks=" + store.chunkCount() + " spans=" + store.spanCount()
-			+ " heap_bytes=" + store.bytes()
+			+ " heap_bytes=" + store.bytes() + " heap_bytes_above_level_0=" + store.coarseBytes()
 			+ " meshes=" + meshed.get() + " mesh_avg_us=" + meshNs.get() / Math.max(1L, meshed.get()) / 1000L
-			+ " mesh_max_us=" + maxMeshNs.get() / 1000L + " worker_errors=" + workerErrors.get();
+			+ " mesh_max_us=" + maxMeshNs.get() / 1000L + " meshes_by_level=" + byLevel(false) + " mesh_avg_us_by_level=" + byLevel(true)
+			+ " worker_errors=" + workerErrors.get();
+	}
+
+	/** How many meshes were made of each level, or the average time one took in microseconds, as "a/b/c/d/e". */
+	private static String byLevel(boolean time) {
+		StringBuilder text = new StringBuilder();
+		for (int level = 0; level < ChunkColumns.LEVELS; level++) {
+			long count = meshedByLevel.get(level);
+			text.append(level == 0 ? "" : "/").append(time ? meshNsByLevel.get(level) / Math.max(1L, count) / 1000L : count);
+		}
+		return text.toString();
 	}
 
 	// ---- worker threads --------------------------------------------------
@@ -243,21 +264,33 @@ public final class Lod {
 		if (!store.put(columns, snapshot.generation)) {
 			return;
 		}
-		// The chunk's own section, and the one across each section edge the chunk lies on: its side faces change too.
-		int sectionX = Math.floorDiv(columns.chunkX, LodStore.SECTION_CHUNKS);
-		int sectionZ = Math.floorDiv(columns.chunkZ, LodStore.SECTION_CHUNKS);
-		int inX = Math.floorMod(columns.chunkX, LodStore.SECTION_CHUNKS);
-		int inZ = Math.floorMod(columns.chunkZ, LodStore.SECTION_CHUNKS);
-		workers.requestMesh(LodStore.sectionKey(0, sectionX, sectionZ));
-		if (inX == 0) {
-			workers.requestMesh(LodStore.sectionKey(0, sectionX - 1, sectionZ));
-		} else if (inX == LodStore.SECTION_CHUNKS - 1) {
-			workers.requestMesh(LodStore.sectionKey(0, sectionX + 1, sectionZ));
+		for (int level = 0; level < ChunkColumns.LEVELS; level++) {
+			// The chunk's own section, and the one across each section edge the chunk lies on: its side faces change too.
+			int chunksAlong = LodStore.sectionChunks(level);
+			int sectionX = Math.floorDiv(columns.chunkX, chunksAlong);
+			int sectionZ = Math.floorDiv(columns.chunkZ, chunksAlong);
+			int inX = Math.floorMod(columns.chunkX, chunksAlong);
+			int inZ = Math.floorMod(columns.chunkZ, chunksAlong);
+			requestMesh(level, sectionX, sectionZ);
+			if (inX == 0) {
+				requestMesh(level, sectionX - 1, sectionZ);
+			} else if (inX == chunksAlong - 1) {
+				requestMesh(level, sectionX + 1, sectionZ);
+			}
+			if (inZ == 0) {
+				requestMesh(level, sectionX, sectionZ - 1);
+			} else if (inZ == chunksAlong - 1) {
+				requestMesh(level, sectionX, sectionZ + 1);
+			}
 		}
-		if (inZ == 0) {
-			workers.requestMesh(LodStore.sectionKey(0, sectionX, sectionZ - 1));
-		} else if (inZ == LodStore.SECTION_CHUNKS - 1) {
-			workers.requestMesh(LodStore.sectionKey(0, sectionX, sectionZ + 1));
+	}
+
+	private static void requestMesh(int level, int sectionX, int sectionZ) {
+		long key = LodStore.sectionKey(level, sectionX, sectionZ);
+		if (level == 0) {
+			workers.requestMesh(key);
+		} else {
+			workers.requestMeshLater(key, MESH_DELAY_NS << (level - 1));
 		}
 	}
 
@@ -283,6 +316,7 @@ public final class Lod {
 		long start = System.nanoTime();
 		bench.quads.clear();
 		bench.mesher.mesh(bench.grid, level, BlockTable.get().color, bench.quads);
+		int quarters = level == 0 ? 0 : LodStore.quarters(level, bench.grid);
 		Arrays.fill(bench.grid, 0, LodStore.gridSide(level) * LodStore.gridSide(level), null);
 		QuadArena.Range range = null;
 		if (bench.quads.count() > 0) {
@@ -296,8 +330,11 @@ public final class Lod {
 		meshNs.addAndGet(took);
 		meshed.incrementAndGet();
 		maxMeshNs.accumulateAndGet(took, Math::max);
+		meshNsByLevel.addAndGet(level, took);
+		meshedByLevel.incrementAndGet(level);
 		renderer.publish(new LodRenderer.MeshUpdate(
-			sectionKey, builtFor, stamp, range, bench.quads.runEnds(), bench.quads.minHeight(), bench.quads.maxHeight()));
+			sectionKey, builtFor, stamp, range, bench.quads.runEnds(), bench.quads.minHeight(), bench.quads.maxHeight(),
+			bench.quads.seamMinHeight(), quarters));
 	}
 
 	/** Asks again for the sections that could not be meshed earlier. Any thread. */

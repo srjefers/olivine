@@ -5,7 +5,7 @@
 #   bench/bench.sh generate [-P...]        create the test world and archive it
 #   bench/bench.sh extend [-P...]          generate around viewpoints added later
 #   bench/bench.sh shots <variant> [-P...] screenshots at the fixed viewpoints
-#   bench/bench.sh scene <name> <variant>  screenshots of a scene: platforms or end
+#   bench/bench.sh scene <name> <variant>  screenshots of a scene: platforms, end or levels
 #   bench/bench.sh run <variant> [-P...]   one measured flight, one CSV
 #
 # A variant is baseline (nothing of Olivine's runs), lod (the LOD is on), or one

@@ -14,9 +14,22 @@ import java.util.Arrays;
  * <p>Which block it shows is a vote by colour, since blocks of one colour
  * look the same here. The top of a run shows the colour that most of the
  * four have on top of theirs in that run; when they are level, the one that
- * reaches highest wins. Under the top, each height shows the colour most of
- * the four have there, and a tie keeps the colour above it. Of the block
- * states with the winning colour, the lowest number is kept.
+ * reaches highest wins.
+ *
+ * <p>Under the top, a span is sure of its colour only where it begins. Level
+ * 0 cuts a span where the colour changes in sight and lets it run on through
+ * rock that is closed in, whatever that rock is. So at each height the vote
+ * is among the spans that began last on the way down: they are the ones
+ * that were looked at there. A column on a cliff knows it is stone, and
+ * outvotes the three behind it that only know their grass. A tie keeps the
+ * colour above it. Of the block states with the winning colour, the lowest
+ * number is kept.
+ *
+ * <p>Under the top, a colour that lasts for fewer blocks than the column is
+ * wide is left out, and the colour above it goes on: a seam of ore, or the
+ * dirt under the grass from level 2 up. Without this the columns along a
+ * chunk's edge, which level 0 cuts at every change of colour, would give
+ * every coarser column its sixteen spans.
  */
 public final class LevelBuilder {
 	/** Heights at which the spans of four columns start or end, at most. */
@@ -39,6 +52,9 @@ public final class LevelBuilder {
 	private int votes;
 	private int wonColor;
 	private int wonState;
+	/** What each stretch of the run in hand voted for. */
+	private final int[] stretchColor = new int[MAX_HEIGHTS];
+	private final int[] stretchState = new int[MAX_HEIGHTS];
 
 	/**
 	 * @param start0 level 0: the index of each column's first span, and one more entry for the end
@@ -59,7 +75,8 @@ public final class LevelBuilder {
 				for (int x = 0; x < side; x++) {
 					to[z * side + x] = (short) total;
 					int corner = 2 * z * sideBelow + 2 * x;
-					int count = this.merge(start[level - 1], spans[level - 1], corner, corner + 1, corner + sideBelow, corner + sideBelow + 1, colors);
+					int count = this.merge(
+						start[level - 1], spans[level - 1], corner, corner + 1, corner + sideBelow, corner + sideBelow + 1, colors, 1 << level);
 					if (this.out.length < total + count) {
 						this.out = Arrays.copyOf(this.out, Math.max(this.out.length * 2, total + count));
 					}
@@ -74,8 +91,12 @@ public final class LevelBuilder {
 		return new ChunkColumns(chunkX, chunkZ, start, spans);
 	}
 
-	/** Builds one column out of four into {@link #column} and returns how many spans it has. */
-	private int merge(short[] start, long[] spans, int c0, int c1, int c2, int c3, int[] colors) {
+	/**
+	 * Builds one column out of four into {@link #column} and returns how many spans it has.
+	 *
+	 * @param wide how many blocks wide the new column is
+	 */
+	private int merge(short[] start, long[] spans, int c0, int c1, int c2, int c3, int[] colors, int wide) {
 		this.first[0] = start[c0];
 		this.end[0] = start[c0 + 1];
 		this.first[1] = start[c1];
@@ -140,24 +161,48 @@ public final class LevelBuilder {
 				}
 			}
 			this.settle(0, false);
-			int spanTop = heights[s];
-			int shownColor = this.wonColor;
-			int shownState = this.wonState;
+			this.stretchColor[s] = this.wonColor;
+			this.stretchState[s] = this.wonState;
 			for (int i = s + 1; i <= last; i++) {
-				this.votes = 0;
+				// Only the spans that began lowest vote: see the note on the class.
+				int began = Integer.MAX_VALUE;
 				for (int k = 0; k < 4; k++) {
 					int span = this.cover[i * 4 + k];
 					if (span >= 0) {
+						began = Math.min(began, Spans.top(spans[span]));
+					}
+				}
+				this.votes = 0;
+				for (int k = 0; k < 4; k++) {
+					int span = this.cover[i * 4 + k];
+					if (span >= 0 && Spans.top(spans[span]) == began) {
 						this.vote(spans[span], colors);
 					}
 				}
-				this.settle(shownColor, true);
-				if (this.wonColor != shownColor && count < ChunkColumns.MAX_SPANS - 1) {
+				this.settle(this.stretchColor[i - 1], true);
+				this.stretchColor[i] = this.wonColor;
+				this.stretchState[i] = this.wonState;
+			}
+			// Cut the run into spans where the colour changes for at least as many blocks as the column is wide.
+			int spanTop = heights[s];
+			int shownColor = this.stretchColor[s];
+			int shownState = this.stretchState[s];
+			for (int i = s + 1; i <= last; ) {
+				if (this.stretchColor[i] == shownColor) {
+					i++;
+					continue;
+				}
+				int next = i + 1;
+				while (next <= last && this.stretchColor[next] == this.stretchColor[i]) {
+					next++;
+				}
+				if (heights[i] - heights[next] >= wide && count < ChunkColumns.MAX_SPANS - 1) {
 					this.column[count++] = Spans.pack(heights[i], spanTop, shownState, light);
 					spanTop = heights[i];
-					shownColor = this.wonColor;
-					shownState = this.wonState;
+					shownColor = this.stretchColor[i];
+					shownState = this.stretchState[i];
 				}
+				i = next;
 			}
 			this.column[count++] = Spans.pack(heights[last + 1], spanTop, shownState, light);
 			if (count == ChunkColumns.MAX_SPANS) {

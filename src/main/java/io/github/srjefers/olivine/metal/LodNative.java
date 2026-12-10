@@ -10,12 +10,17 @@ import java.nio.ByteBuffer;
  * pass; nothing here waits on the GPU.
  */
 public final class LodNative {
-	/** Bytes of the header at the start of the frame buffer: a 4 x 4 matrix, the clip radius squared, the depth scale, two unused floats. */
+	/**
+	 * Bytes of the header at the start of the frame buffer: a 4 x 4 matrix, the clip radius squared, the depth scale,
+	 * the debug switch that tints each level (1 or 0), and one unused float.
+	 */
 	public static final int HEADER_BYTES = 80;
 	/** Bytes of one draw record: block, first quad, quad count, flags, then the section's origin from the camera as three floats and one unused. */
 	public static final int DRAW_BYTES = 32;
 	/** Draw flag: the section reaches inside the clip radius, so its pixels are tested against it. */
 	public static final int DRAW_CLIPPED = 1;
+	/** The section's level sits in the flags from this bit up, four bits. Its columns are 2 to that power blocks wide. */
+	public static final int DRAW_LEVEL_SHIFT = 4;
 
 	private LodNative() { }
 

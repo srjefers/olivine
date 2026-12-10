@@ -1,5 +1,6 @@
 package io.github.srjefers.olivine.bench;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -18,6 +19,7 @@ final class Scenes {
 		return switch (scene) {
 			case "platforms" -> platforms();
 			case "end" -> end();
+			case "levels" -> levels();
 			default -> List.of();
 		};
 	}
@@ -41,6 +43,27 @@ final class Scenes {
 			new BenchDriver.Stop("platforms-east", new Route.Pose(470.5, 90.0, -640.5, 75.0F, -8.0F), true),
 			// From just over the water, looking up at the high one.
 			new BenchDriver.Stop("platforms-low", new Route.Pose(448.5, 66.0, -664.5, 79.0F, -14.0F), true));
+	}
+
+	/**
+	 * A third of the benchmark's route, to see the levels of the LOD one
+	 * behind the other. The stops walk the circle from its start, 134 blocks
+	 * at a time, until the land is as far from the start as the game's far
+	 * plane, so the LOD has all of it. The shots then look along that land
+	 * from where the walk began.
+	 */
+	private static List<BenchDriver.Stop> levels() {
+		List<BenchDriver.Stop> stops = new ArrayList<>();
+		for (int degrees = 0; degrees <= 108; degrees += 12) {
+			stops.add(new BenchDriver.Stop("walk-" + degrees, Route.at(degrees * Route.LOOP_TICKS / 360), false));
+		}
+		// From the route's own height, along the land that was walked.
+		stops.add(new BenchDriver.Stop("levels-along", new Route.Pose(640.0, 160.0, 0.0, 25.0F, 10.0F), true));
+		// From higher up, looking down on it.
+		stops.add(new BenchDriver.Stop("levels-high", new Route.Pose(640.0, 300.0, 0.0, 27.0F, 22.0F), true));
+		// From 30 blocks over the ground, which is 69 high here, with the land's outline against the sky.
+		stops.add(new BenchDriver.Stop("levels-low", new Route.Pose(640.0, 100.0, 0.0, 25.0F, 2.0F), true));
+		return stops;
 	}
 
 	/**
