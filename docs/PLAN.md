@@ -22,14 +22,14 @@ A session is one conversation with the AI coding tool, from an empty context to 
 | Work | Sessions | What each session does |
 |---|---|---|
 | Fixes before phase 2 | 2 | A: the cave rule, and the frame's GPU time. B: a failed pass, the mixins and the MoltenVK setting |
-| 2. Levels (M) | 3 | 1: the level pyramid and the selection by distance, drawn without holes between levels. 2: culling and the far plane. 3: the VRAM cap, the 30-minute loop, and the GPU limit carried over from phase 1 |
+| 2. Levels (M) | 4 | 1: the level pyramid and the selection by distance, drawn without holes between levels. 2: the levels measured: flights against phase 1, the level distance, and the fixed viewpoints. 3: culling and the far plane. 4: the VRAM cap, the 30-minute loop, and the GPU limit carried over from phase 1 |
 | 3. Persistence (M) | 3 | 1: region files and the I/O thread, until the horizon is back after a restart. 2: the RAM and disk caps, and the loop. 3: world and dimension change |
 | 4. Looks (L) | 4 | 1: block textures. 2: tint and light. 3: fog and sky. 4: water, the terrain-to-LOD band and the chunk fade |
 | 5. Living world (M) | 3 | 1: block changes. 2: resource reload, resize, failures and inactive mode. 3: settings, other mods, and the scripted pass over every case |
 | 6. Distribution (S) | 1 | |
 | 7. Beta to 1.0 (M) | One for each batch of reports | |
 
-The counts are estimates (assumed), taken from phases 0 and 1. A phase of size M added 500,000 to 720,000 tokens, so it is planned as three sessions, each well inside the room of one. Phase 4 is larger and has four.
+The counts are estimates (assumed), taken from phases 0 and 1. A phase of size M added 500,000 to 720,000 tokens, so it is planned as three sessions, each well inside the room of one. Phase 4 is larger and has four. Phase 2 has four since 2026-12-10: its first session was summarised once it had built the levels and before it had measured them, and the measuring is session 2 now.
 
 ## The benchmark
 
@@ -74,6 +74,8 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 | 7. Beta to 1.0 (M) | Fix reports, collect numbers from players' Macs, follow 26.4.x | The 1.0 release | Every 1.0 criterion below | Few reports from slower Macs | Other platforms, servers |
 
 **Phase 1 is done** (2026-12-05), closed with the GPU limit not met. The limit is judged at the exit of phase 2, whose levels are the means to meet it (decided 2026-12-05). What it measured is in [results/phase-1.md](results/phase-1.md).
+
+**Phase 2, session 1 is done as far as building goes** (2026-12-10). Each chunk carries its columns at five levels, the renderer picks a level by distance, and a seam wall closes the border where a section is drawn beside finer land. It was seen in the game and not measured in a flight. What it built and checked is in [results/phase-2.md](results/phase-2.md).
 
 ## Fixes before phase 2
 
