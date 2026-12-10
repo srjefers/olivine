@@ -513,6 +513,18 @@ public final class LodRenderer implements MainPass.Drawer {
 			return;
 		}
 		MoltenVkExport opened = result.export();
+		int synchronous = MoltenVkExport.synchronousSubmits();
+		this.exportReport += "; synchronous submits=" + (synchronous == 1 ? "on" : synchronous == 0 ? "off" : "not read");
+		Olivine.LOG.info("MoltenVK submits: {}", synchronous == 1 ? "synchronous" : synchronous == 0 ? "from a queue of its own" : "not read");
+		if (synchronous == 0) {
+			this.fail("MoltenVK is set to submit from a queue of its own (MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS is off), "
+				+ "so the LOD could be drawn after the game's frame instead of before it");
+			return;
+		}
+		if (synchronous < 0) {
+			this.fail("how MoltenVK submits could not be read, so the LOD could be drawn after the game's frame instead of before it");
+			return;
+		}
 		long firstColor = opened.texture(vkColor.vkImage());
 		long firstDepth = opened.texture(vkDepth.vkImage());
 		if (firstColor == 0L || firstDepth == 0L) {
