@@ -39,19 +39,35 @@ dependencies {
 // line tools and signed ad hoc by the linker. It is built on macOS only; a
 // build on another system makes a jar without it, and Olivine stays inactive.
 def nativeLibrary = layout.buildDirectory.file("natives/libolivine.dylib")
+
+// Nothing in the native code may wait for the GPU: the render thread calls into it.
+tasks.register('checkNative') {
+	def sources = fileTree('src/main/native') { include '*.mm' }
+	inputs.files(sources)
+	doLast {
+		sources.each { source ->
+			source.eachLine { text, number ->
+				if (text.contains('waitUntil')) {
+					throw new GradleException("${source.name}:${number} waits for the GPU: ${text.trim()}")
+				}
+			}
+		}
+	}
+}
 tasks.register('compileNative', Exec) {
-	def source = file('src/main/native/olivine_metal.mm')
+	def sources = [file('src/main/native/olivine_metal.mm'), file('src/main/native/olivine_lod.mm')]
 	def javaHome = System.getProperty('java.home')
+	dependsOn 'checkNative'
 	onlyIf { System.getProperty('os.name').toLowerCase().contains('mac') }
-	inputs.file(source)
+	inputs.files(sources)
 	outputs.file(nativeLibrary)
 	doFirst { nativeLibrary.get().asFile.parentFile.mkdirs() }
 	// The minimum macOS is provisional: open decision 4 in docs/PLAN.md.
-	commandLine 'xcrun', 'clang++', '-std=c++17', '-fobjc-arc', '-O2', '-Wall', '-Wextra',
+	commandLine(['xcrun', 'clang++', '-std=c++17', '-fobjc-arc', '-O2', '-Wall', '-Wextra',
 		'-arch', 'arm64', '-mmacosx-version-min=14.0', '-dynamiclib',
 		'-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'Foundation',
 		"-I${javaHome}/include", "-I${javaHome}/include/darwin",
-		'-o', nativeLibrary.get().asFile.path, source.path
+		'-o', nativeLibrary.get().asFile.path] + sources*.path)
 }
 
 processResources {

@@ -12,8 +12,9 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Frame boundaries for the benchmark. Nothing here changes what the game does:
- * one hook marks the end of a frame, three time the game's blocking calls.
+ * Frame boundaries. Nothing here changes what the game does: one hook runs
+ * right before the frame is submitted, one marks the end of a frame, and
+ * three time the game's blocking calls for the benchmark.
  */
 @Mixin(Minecraft.class)
 abstract class MinecraftMixin {
@@ -48,11 +49,11 @@ abstract class MinecraftMixin {
 		at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/commands/CommandEncoder;submit()V")
 	)
 	private void olivine$timeSubmit(CommandEncoder encoder, Operation<Void> original) {
+		FrameHooks.beforeSubmit();
 		if (!FrameHooks.timing()) {
 			original.call(encoder);
 			return;
 		}
-		FrameHooks.beforeSubmit();
 		long start = System.nanoTime();
 		try {
 			original.call(encoder);

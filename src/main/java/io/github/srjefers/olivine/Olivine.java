@@ -19,5 +19,6 @@ public final class Olivine implements ClientModInitializer {
 			BenchDriver.install();
 		}
 		Experiment.install();
+		Lod.install();
 	}
 }

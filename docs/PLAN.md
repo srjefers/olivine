@@ -1,18 +1,48 @@
 # Olivine plan
 
-Draft 1, 2026-12-04. Sizes are relative (S, M, L) and there are no dates. Design, routes and budgets are in [DESIGN.md](DESIGN.md). **TV** means "to verify".
+Draft 1, 2026-12-04. Sizes are relative (S, M, L) and there are no dates. Design, routes and budgets are in [DESIGN.md](DESIGN.md). Where the work stands is in [STATUS.md](STATUS.md). What each finished phase measured, and what was decided on it, is in [results/](results/). **TV** means "to verify".
+
+## Sessions
+
+A session is one conversation with the AI coding tool, from an empty context to its end. The context has a limit. When it fills up, the tool replaces the conversation with a summary of it and goes on, and detail is lost each time. Nothing passes from one session to the next except what is written in the repository and in the tool's memory.
+
+**Measured, 2026-12-07.** A summary comes at about 370,000 tokens of context and a new session starts at about 50,000, so a session has room for about 320,000. Phase 0 added about 720,000 tokens and phase 1 about 500,000, both in one session that was summarised five times. The figures are in [the review](results/review-2026-12-07.md).
+
+**Rules, decided 2026-12-09.**
+
+1. A session does one piece of work: one of the sessions that the table below gives to a phase, to a round of fixes or to a feature. It does not start a second one, even with room left.
+2. A session starts by reading README.md, DESIGN.md, this plan and STATUS.md in full. From `results/` it reads only what its work needs. It reads code as it needs it.
+3. A session ends when its work is done. If the tool summarises the conversation first, the session finishes the step in hand, writes down where the work stands, and stops. What is left goes to a new session, and the table below is corrected.
+4. What a session finds outside its work, it writes into STATUS.md and does not fix, unless its own work cannot go on without it.
+5. Each step ends with a commit that builds. Each session ends by writing what it measured and what was decided into a file in `results/`, with the names of the benchmark runs, and by rewriting STATUS.md. A phase has one results file, and so has a round of fixes and a feature. DESIGN.md and this plan change only where the session checked or changed something. Of finished work the plan keeps one line and a link to its results.
+6. A phase has one branch for all its sessions, and so has a round of fixes and a feature. A session starts with the documents committed.
+7. A feature that is in no phase is written into this plan before it is built: what it is, what you can see, how it is judged done, and its sessions.
+8. Everything about the project is kept in the repository: what was built, measured and decided, and what comes next. The tool's memory keeps only how you want the work done. Memory belongs to one machine and is not versioned with the code, so the state of the project is never kept only there.
+
+| Work | Sessions | What each session does |
+|---|---|---|
+| Fixes before phase 2 | 2 | A: the cave rule, and the frame's GPU time. B: a failed pass, the mixins and the MoltenVK setting |
+| 2. Levels (M) | 3 | 1: the level pyramid and the selection by distance, drawn without holes between levels. 2: culling and the far plane. 3: the VRAM cap, the 30-minute loop, and the GPU limit carried over from phase 1 |
+| 3. Persistence (M) | 3 | 1: region files and the I/O thread, until the horizon is back after a restart. 2: the RAM and disk caps, and the loop. 3: world and dimension change |
+| 4. Looks (L) | 4 | 1: block textures. 2: tint and light. 3: fog and sky. 4: water, the terrain-to-LOD band and the chunk fade |
+| 5. Living world (M) | 3 | 1: block changes. 2: resource reload, resize, failures and inactive mode. 3: settings, other mods, and the scripted pass over every case |
+| 6. Distribution (S) | 1 | |
+| 7. Beta to 1.0 (M) | One for each batch of reports | |
+
+The counts are estimates (assumed), taken from phases 0 and 1. A phase of size M added 500,000 to 720,000 tokens, so it is planned as three sessions, each well inside the room of one. Phase 4 is larger and has four.
 
 ## The benchmark
 
-The same in every phase.
+The same in every phase. Phases 0 and 1 each changed it; their notes are in their results.
 
 - **World.** Seed `-4801110353838028514`, world type Default, the game's own world generation with no world generation mods (decided 2026-12-04). The chunks along the route are generated once on 26.4 and the save is archived. Every run starts from a copy of it, so world generation never runs during a measurement.
-- **Route.** A fixed camera path flown in spectator mode by a dev-only driver: 20 s warm-up, then 120 s.
+- **Route.** A fixed camera path flown in spectator mode by a dev-only driver: one circle of radius 640 around the origin at y 160, 144 s per lap. A run first flies one lap at twice the route's speed, not recorded: without it the flight never looks at land it has left and the LOD has nothing to draw. Then a 20 s warm-up, then 120 s.
 - **Settings.** Vulkan backend, 2560 × 1600 window, render distance 12, simulation distance 8, Fancy preset (Improved Fog on, Improved Transparency off), vsync off, no frame limit, 4 GB heap, only Fabric API installed.
-- **Recorded per frame.** Frame time, LOD time on the render thread, LOD GPU time (Metal timestamps, read without waiting), RAM, Metal allocated bytes, disk bytes.
+- **Recorded per frame.** Frame time, LOD time on the render thread, LOD GPU time (Metal timestamps, read without waiting), RAM, Metal allocated bytes, disk bytes. Also the CPU time the render thread used, the wait for the next drawable, the GPU time of all the frame's command buffers, and the main-thread time spent copying chunks.
 - **Reported.** Median, p99 and maximum frame time; hitches (frames over twice the median); peak RAM and VRAM. Three runs, the middle one counts, next to a baseline with the renderer off.
-- **Phase 0 notes.** The route is one circle of radius 640 around the origin at y 160, 144 s per lap. On the dev Mac these settings do not free the frame rate: the display holds the game at 120 frames per second (the submit waits for the window's next drawable), and the three baseline runs differ by 0.23 ms in median frame time, so frame time cannot show an added cost of 0.2 ms. The driver therefore also records, per frame, the CPU time the render thread used, the wait for the next drawable, and the GPU time of all the frame's command buffers. A run is flown again when the game window loses focus or the display stops pacing the game, which then runs at 200 to 300 frames per second for a while. CPU time per frame is about 0.1 ms higher on battery than on mains power.
-- **Decided 2026-12-05.** With the benchmark as it is, added cost is judged by the render thread's CPU time and the GPU time, measured directly; frame time is still reported. Phase 1 also evaluates a change to the benchmark, such as a larger render distance, that takes the game under 120 frames per second so that frame time shows an added cost.
+- **What judges a cost.** On the dev Mac these settings do not free the frame rate: the display holds the game at 120 frames per second, so frame time cannot show an added cost of 0.2 ms. Added cost is judged by the render thread's CPU time and the GPU time, measured directly; frame time is still reported (decided 2026-12-05).
+- **A run is flown again** when the game window loses focus or the display stops pacing the game, which then runs at 200 to 300 frames per second for a while. CPU time per frame is about 0.1 ms higher on battery than on mains power.
+- **Open.** The benchmark stays as it is (decided 2026-12-05, in phase 1). A later phase looks for another way to make frame time show a cost: something that takes the game under 120 frames per second, or lets it run above them. A larger render distance does not do it.
 
 ## Phase 0: foundations and the Metal experiment (M)
 
@@ -27,15 +57,7 @@ The same in every phase.
 
 Also recorded: which MoltenVK export path worked, and what route 3 and the plan B baseline cost.
 
-**Result, 2026-12-04.** Route 1 meets each written criterion on the dev Mac. The box shows in the game's frame and is hidden and hides as required at the four viewpoints. There is no full-frame copy, no `waitUntilCompleted` and no extra submit. Median frame time is 8.265 ms against 8.245 ms for the baseline, with 0 hitches in the middle run of each. Measured directly, route 1 adds 0.02 ms on the render thread and about 0.1 ms of GPU time per frame. Three things are left to your judgement:
-
-- The frame-time criterion could not tell a pass from a fail (see the benchmark's phase 0 notes); the direct measures stand in for it.
-- Hitches are too few to compare: 1 in the baseline's three runs, 2 in route 1's, and 10 in the twelve runs that draw with Metal against 4 in the fifteen that do not. All are single frames of 16.5 to 21.4 ms.
-- With route 1 a screenshot taken the way the game's screenshot key takes it saves the LOD alone. Route 3 and plan B do not have this.
-
-The export path that worked is `vkExportMetalObjectsEXT` found with `vkGetInstanceProcAddr`. Route 3 and plan B costs, and the cost per draw, are in DESIGN.md, section 3.
-
-**Decided 2026-12-05.** The project goes on with route 1. Plan B is not needed, and route 3 stays a fallback (open decision 3). The direct measures are accepted in place of the frame-time criterion (see the benchmark). Hitches are counted again in phase 1, whose exit criteria include them. The fix for route 1's effect on screenshots is not assigned to a phase yet.
+**Done.** Route 1 met each written criterion on the dev Mac on 2026-12-04, and the project goes on with route 1 (decided 2026-12-05). The result, the three things it left to your judgement and the decisions are in [results/phase-0.md](results/phase-0.md).
 
 ## Phases 1 to 7
 
@@ -50,6 +72,27 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 | 5. Living world (M) | Block changes, resource reload, resize, failures, inactive mode, settings, other mods | Build a tower, walk away, see it. On OpenGL the game runs and Olivine reports inactive | No crash in a scripted pass over every case. Frame limits hold with Sodium once it supports 26.4 | Launcher differences | New features |
 | 6. Distribution (S) | Metadata, CI, store pages, automated uploads | A public alpha on both stores | A tag goes from CI to both stores with no manual step | Review delays | |
 | 7. Beta to 1.0 (M) | Fix reports, collect numbers from players' Macs, follow 26.4.x | The 1.0 release | Every 1.0 criterion below | Few reports from slower Macs | Other platforms, servers |
+
+**Phase 1 is done** (2026-12-05), closed with the GPU limit not met. The limit is judged at the exit of phase 2, whose levels are the means to meet it (decided 2026-12-05). What it measured is in [results/phase-1.md](results/phase-1.md).
+
+## Fixes before phase 2
+
+Decided 2026-12-09, from the review of 2026-12-07. The findings are in [results/review-2026-12-07.md](results/review-2026-12-07.md), and the numbers below are its numbers. Results go to `results/fixes-before-phase-2.md`.
+
+**Session A: what is drawn and what is measured.**
+
+- *The cave rule (finding 1).* Today every empty block that no sky light reaches counts as rock. From now on a run of such blocks in a column is filled only when solid blocks close it above and below and it is no taller than a limit. The space under floating land has no floor near it, so it stays empty, and the land is drawn floating, with its underside. The session sets the limit and reports what it costs: a lower limit builds the inside of more caves, and a higher one gives a solid base to a platform that far above the ground.
+- *The frame's GPU time (finding 2).* Today the GPU times of the frame's command buffers are added up, and they can overlap. The figure becomes the time during which at least one of them was running. The benchmark reports both.
+
+It is done when an End island and a wide platform above the ground of the Overworld are drawn floating, in screenshots you accept; quads per frame, spans per column, heap per chunk and the pass's GPU time are reported next to phase 1's; and the frame's GPU time, for the baseline and for the LOD, is reported both ways.
+
+**Session B: failing without breaking the game.**
+
+- *A failed Metal pass (finding 3).* The LOD goes inactive, and what it changed in the game is put back: the game's pass clears again and screenshots are no longer deferred.
+- *The mixins (finding 4).* A target that is not found leaves Olivine inactive, and the game starts. The benchmark's timing hooks are applied only in a benchmark run. How Mixin allows both: TV.
+- *The MoltenVK setting (finding 5).* It is read at start, and Olivine is inactive when submits are not synchronous. How it is read: TV.
+
+It is done when each case has been forced once in the game, the game keeps running and the log says why Olivine is inactive; and the LOD's figures in the benchmark do not change.
 
 ## Phase 6 in detail
 
@@ -89,3 +132,5 @@ The plan follows the recommended option until you say otherwise.
 | 11 | The game's chunk fade | | **Decided 2026-12-04:** skipped while Olivine is active, so new chunks do not flash over the LOD. The player's setting is not changed |
 | 12 | Dimensions | | **Decided 2026-12-04:** the Overworld and the End in 1.0; inactive in the Nether. Enclosed spaces (the Nether, large caves) are a later decision. The idea on record: build only part of the LOD there, not all of it |
 | 13 | Game version | | **Decided 2026-12-04:** 26.4.x until 1.0. Newer versions are ported after it |
+| 14 | Caves and floating land | | **Decided 2026-12-09:** dark empty space is filled only when solid blocks close it above and below within a limit, so floating land is drawn floating. Built in the fixes before phase 2 |
+| 15 | Automated tests | | **Decided 2026-12-09:** none for now. Changes are checked in the game and with the benchmark |

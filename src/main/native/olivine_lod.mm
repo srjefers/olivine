@@ -1,0 +1,514 @@
+// Olivine's LOD pass.
+//
+// Quads live in a few large Metal buffers in shared storage. Worker threads
+// write them through the buffers' memory; nothing is copied to the GPU. Each
+// frame the Java side hands over a list of draws, one per visible section,
+// and one JNI call encodes and commits the whole pass.
+//
+// Nothing here waits on the GPU.
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+
+#include <jni.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <string>
+
+namespace {
+
+// A quad is four 32-bit words; the layout is described in QuadList.java. The
+// vertex shader builds each quad's four corners by itself from the vertex
+// number: there is no vertex buffer, and one small index buffer, the same for
+// every draw, makes two triangles of each four corners.
+//
+// Positions are relative to the camera, so floats keep their precision far
+// from the world's origin. Clip space comes ready from Java, already flipped
+// in Y to match the orientation MoltenVK gives the game's own passes.
+NSString* const kShaderSource = @R"(
+#include <metal_stdlib>
+using namespace metal;
+
+struct Quad {
+    uint place;
+    uint reach;
+    uint color;
+    uint state;
+};
+
+struct Draw {
+    int block;
+    int firstQuad;
+    int quadCount;
+    int flags;
+    packed_float3 origin;
+    float unused;
+};
+
+struct Frame {
+    float4x4 clipFromCamera;
+    float clipRadiusSquared;
+    float depthScale;
+    float2 unused;
+};
+
+struct VertexOut {
+    float4 position [[position]];
+    float4 color [[flat]];
+    float2 fromCamera;
+};
+
+// The two edges of each face, counted from the quad's corner: up, down,
+// east, west, south, north. First edge cross second edge points outwards.
+constant float3 kFirstEdge[6] = {
+    float3(0, 0, 1), float3(1, 0, 0), float3(0, 1, 0), float3(0, 0, 1), float3(1, 0, 0), float3(0, 1, 0)
+};
+constant float3 kSecondEdge[6] = {
+    float3(1, 0, 0), float3(0, 0, 1), float3(0, 0, 1), float3(0, 1, 0), float3(0, 1, 0), float3(1, 0, 0)
+};
+// The game's own fixed shading of block faces.
+constant float kShade[6] = {1.0, 0.5, 0.6, 0.6, 0.8, 0.8};
+
+vertex VertexOut lod_vertex(uint vertexId [[vertex_id]],
+                            uint drawId [[instance_id]],
+                            const device Quad* quads [[buffer(0)]],
+                            const device Draw* draws [[buffer(1)]],
+                            constant Frame& frame [[buffer(2)]]) {
+    Quad quad = quads[vertexId / 4];
+    // Corners go round the quad: the corner itself, along the first edge, along both, along the second.
+    uint corner = vertexId % 4;
+    float alongFirst = (corner == 1 || corner == 2) ? 1.0 : 0.0;
+    float alongSecond = (corner == 2 || corner == 3) ? 1.0 : 0.0;
+    uint face = (quad.place >> 26) & 7;
+    float3 position = float3(float(quad.place & 127), float((quad.place >> 14) & 4095), float((quad.place >> 7) & 127));
+    position += kFirstEdge[face] * (float(quad.reach & 4095) * alongFirst);
+    position += kSecondEdge[face] * (float((quad.reach >> 12) & 4095) * alongSecond);
+    float3 fromCamera = float3(draws[drawId].origin) + position;
+
+    VertexOut out;
+    out.position = frame.clipFromCamera * float4(fromCamera, 1.0);
+    // Depth is reversed, so a factor just under one moves the LOD a little
+    // further away. Where it lies exactly on real terrain, the terrain wins.
+    out.position.z *= frame.depthScale;
+    float3 rgb = float3(float(quad.color & 255), float((quad.color >> 8) & 255), float((quad.color >> 16) & 255));
+    out.color = float4(rgb * (kShade[face] / 255.0), 1.0);
+    out.fromCamera = fromCamera.xz;
+    return out;
+}
+
+fragment float4 lod_fragment(VertexOut in [[stage_in]]) {
+    return in.color;
+}
+
+// For sections that reach inside the game's own render distance: nothing is
+// drawn closer than the clip radius, where the game draws real terrain.
+fragment float4 lod_fragment_clipped(VertexOut in [[stage_in]], constant Frame& frame [[buffer(2)]]) {
+    if (dot(in.fromCamera, in.fromCamera) < frame.clipRadiusSquared) {
+        discard_fragment();
+    }
+    return in.color;
+}
+)";
+
+// What Java writes into the frame buffer: one header, then one record per draw.
+struct FrameHeader {
+    float clipFromCamera[16];
+    float clipRadiusSquared;
+    float depthScale;
+    float unused[2];
+};
+
+struct DrawRecord {
+    int32_t block;
+    int32_t firstQuad;
+    int32_t quadCount;
+    int32_t flags;
+    float origin[3];
+    float unused;
+};
+
+const int32_t kDrawClipped = 1;
+
+// Blocks of quad memory at most.
+const int kMaxBlocks = 64;
+// Quads per indexed draw at most: their four corners each must fit in 16-bit indices.
+const int kQuadsPerDraw = 16384;
+// Draw tables in flight at most; a frame that finds none free gets one of its own.
+const int kTableSlots = 8;
+
+struct TableSlot {
+    id<MTLBuffer> buffer;
+    std::atomic<bool> busy{false};
+};
+
+struct LodContext {
+    id<MTLDevice> device;
+    id<MTLCommandQueue> queue;
+    id<MTLRenderPipelineState> opaque;
+    id<MTLRenderPipelineState> clipped;
+    id<MTLDepthStencilState> depthState;
+    // Indices 0 1 2, 0 2 3 for each of kQuadsPerDraw quads.
+    id<MTLBuffer> indices;
+    MTLPixelFormat colorFormat = MTLPixelFormatInvalid;
+    MTLPixelFormat depthFormat = MTLPixelFormatInvalid;
+
+    // Written by one worker at a time, read by the render thread. A block is
+    // stored before the count that makes it visible is raised.
+    id<MTLBuffer> blocks[kMaxBlocks];
+    std::atomic<int32_t> blockCount{0};
+
+    TableSlot tables[kTableSlots];
+
+    // GPU time of the pass drawn for each recorded frame, in nanoseconds; -1 until known.
+    std::unique_ptr<std::atomic<int64_t>[]> gpuNs;
+    int32_t gpuCapacity = 0;
+    std::atomic<int64_t> committed{0};
+    std::atomic<int64_t> completed{0};
+    std::atomic<int64_t> failed{0};
+    // The highest serial number among the passes the GPU has finished.
+    std::atomic<int64_t> completedSerial{0};
+    // GPU time of the passes finished since it was last asked for.
+    std::atomic<int64_t> statSumNs{0};
+    std::atomic<int64_t> statCount{0};
+    std::atomic<int64_t> statMaxNs{0};
+    std::string error;
+};
+
+LodContext* contextOf(jlong handle) {
+    return reinterpret_cast<LodContext*>(static_cast<intptr_t>(handle));
+}
+
+id objectOf(jlong pointer) {
+    return (__bridge id)reinterpret_cast<void*>(static_cast<intptr_t>(pointer));
+}
+
+void setError(LodContext* context, NSString* what, NSError* error) {
+    NSString* text = error ? [NSString stringWithFormat:@"%@: %@", what, error.localizedDescription] : what;
+    context->error = text.UTF8String;
+}
+
+id<MTLRenderPipelineState> makePipeline(LodContext* context, id<MTLLibrary> library, NSString* fragment, NSString* label) {
+    MTLRenderPipelineDescriptor* descriptor = [[MTLRenderPipelineDescriptor alloc] init];
+    descriptor.label = label;
+    descriptor.vertexFunction = [library newFunctionWithName:@"lod_vertex"];
+    descriptor.fragmentFunction = [library newFunctionWithName:fragment];
+    descriptor.colorAttachments[0].pixelFormat = context->colorFormat;
+    descriptor.depthAttachmentPixelFormat = context->depthFormat;
+    NSError* error = nil;
+    id<MTLRenderPipelineState> pipeline = [context->device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if (pipeline == nil) {
+        setError(context, [NSString stringWithFormat:@"pipeline %@ failed", label], error);
+    }
+    return pipeline;
+}
+
+}  // namespace
+
+extern "C" {
+
+// Creates the context and compiles the shaders and the two pipelines for the
+// given attachment formats. Slow (it compiles); call it off the render
+// thread. Returns 0 when a pointer is null; otherwise a context, which is
+// unusable if its error text is set.
+JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_create(
+    JNIEnv*, jclass, jlong devicePointer, jlong queuePointer, jint colorFormat, jint depthFormat, jint gpuTimeCapacity) {
+    @autoreleasepool {
+        id<MTLDevice> device = objectOf(devicePointer);
+        id<MTLCommandQueue> queue = objectOf(queuePointer);
+        if (device == nil || queue == nil) {
+            return 0;
+        }
+        LodContext* context = new LodContext();
+        context->device = device;
+        context->queue = queue;
+        context->colorFormat = static_cast<MTLPixelFormat>(colorFormat);
+        context->depthFormat = static_cast<MTLPixelFormat>(depthFormat);
+        context->gpuCapacity = gpuTimeCapacity;
+        if (gpuTimeCapacity > 0) {
+            context->gpuNs.reset(new std::atomic<int64_t>[gpuTimeCapacity]);
+            for (int32_t i = 0; i < gpuTimeCapacity; i++) {
+                context->gpuNs[i].store(-1, std::memory_order_relaxed);
+            }
+        }
+        const jlong handle = static_cast<jlong>(reinterpret_cast<intptr_t>(context));
+
+        NSError* error = nil;
+        id<MTLLibrary> library = [device newLibraryWithSource:kShaderSource options:nil error:&error];
+        if (library == nil) {
+            setError(context, @"shader compile failed", error);
+            return handle;
+        }
+        context->opaque = makePipeline(context, library, @"lod_fragment", @"Olivine LOD");
+        context->clipped = makePipeline(context, library, @"lod_fragment_clipped", @"Olivine LOD, clipped");
+        if (context->opaque == nil || context->clipped == nil) {
+            return handle;
+        }
+
+        // The game's depth is reversed: near is 1, far is 0.
+        MTLDepthStencilDescriptor* depthDescriptor = [[MTLDepthStencilDescriptor alloc] init];
+        depthDescriptor.depthCompareFunction = MTLCompareFunctionGreaterEqual;
+        depthDescriptor.depthWriteEnabled = YES;
+        context->depthState = [device newDepthStencilStateWithDescriptor:depthDescriptor];
+
+        const NSUInteger indexBytes = static_cast<NSUInteger>(kQuadsPerDraw) * 6 * sizeof(uint16_t);
+        context->indices = [device newBufferWithLength:indexBytes options:MTLResourceStorageModeShared];
+        if (context->indices == nil) {
+            setError(context, @"the index buffer was not made", nil);
+            return handle;
+        }
+        context->indices.label = @"Olivine quad indices";
+        uint16_t* index = static_cast<uint16_t*>(context->indices.contents);
+        for (int quad = 0; quad < kQuadsPerDraw; quad++) {
+            const uint16_t first = static_cast<uint16_t>(quad * 4);
+            *index++ = first;
+            *index++ = first + 1;
+            *index++ = first + 2;
+            *index++ = first;
+            *index++ = first + 2;
+            *index++ = first + 3;
+        }
+        return handle;
+    }
+}
+
+// The last error text, or null when there is none.
+JNIEXPORT jstring JNICALL Java_io_github_srjefers_olivine_metal_LodNative_error(JNIEnv* env, jclass, jlong handle) {
+    LodContext* context = contextOf(handle);
+    if (context == nullptr || context->error.empty()) {
+        return nullptr;
+    }
+    return env->NewStringUTF(context->error.c_str());
+}
+
+// Adds one block of quad memory in shared storage. Returns its index, or -1.
+// Callers take turns: the Java side makes one block at a time.
+JNIEXPORT jint JNICALL Java_io_github_srjefers_olivine_metal_LodNative_newBlock(JNIEnv*, jclass, jlong handle, jint bytes) {
+    @autoreleasepool {
+        LodContext* context = contextOf(handle);
+        if (context == nullptr || bytes <= 0) {
+            return -1;
+        }
+        const int32_t index = context->blockCount.load();
+        if (index >= kMaxBlocks) {
+            return -1;
+        }
+        id<MTLBuffer> buffer = [context->device newBufferWithLength:static_cast<NSUInteger>(bytes)
+                                                            options:MTLResourceStorageModeShared];
+        if (buffer == nil) {
+            return -1;
+        }
+        buffer.label = [NSString stringWithFormat:@"Olivine quads %d", index];
+        context->blocks[index] = buffer;
+        context->blockCount.store(index + 1);
+        return index;
+    }
+}
+
+// The memory of a block, for the workers to write quads into.
+JNIEXPORT jobject JNICALL Java_io_github_srjefers_olivine_metal_LodNative_blockMemory(JNIEnv* env, jclass, jlong handle, jint index) {
+    LodContext* context = contextOf(handle);
+    if (context == nullptr || index < 0 || index >= context->blockCount.load()) {
+        return nullptr;
+    }
+    id<MTLBuffer> buffer = context->blocks[index];
+    return env->NewDirectByteBuffer(buffer.contents, static_cast<jlong>(buffer.length));
+}
+
+// Encodes and commits one pass on the game's queue: clear colour and depth,
+// draw every section in the list, store both. Returns at once.
+//
+// `frame` is a direct buffer: a FrameHeader, then drawCount DrawRecords.
+// frameIndex tags the pass's GPU time for the benchmark; -1 means do not record.
+// Returns the pass's serial number, which is positive, or a negative number
+// when nothing was drawn.
+JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass(
+    JNIEnv* env, jclass, jlong handle, jlong colorTexturePointer, jlong depthTexturePointer, jobject frame, jint drawCount,
+    jfloat clearRed, jfloat clearGreen, jfloat clearBlue, jfloat clearAlpha, jint frameIndex) {
+    @autoreleasepool {
+        LodContext* context = contextOf(handle);
+        if (context == nullptr || context->opaque == nil || context->clipped == nil || context->indices == nil || drawCount <= 0) {
+            return -1;
+        }
+        id<MTLTexture> color = objectOf(colorTexturePointer);
+        id<MTLTexture> depth = objectOf(depthTexturePointer);
+        if (color == nil || depth == nil) {
+            return -2;
+        }
+        if (color.pixelFormat != context->colorFormat || depth.pixelFormat != context->depthFormat) {
+            return -3;
+        }
+        const uint8_t* bytes = static_cast<const uint8_t*>(env->GetDirectBufferAddress(frame));
+        const jlong capacity = env->GetDirectBufferCapacity(frame);
+        const size_t tableBytes = static_cast<size_t>(drawCount) * sizeof(DrawRecord);
+        if (bytes == nullptr || capacity < static_cast<jlong>(sizeof(FrameHeader) + tableBytes)) {
+            return -4;
+        }
+        const FrameHeader* header = reinterpret_cast<const FrameHeader*>(bytes);
+        const DrawRecord* draws = reinterpret_cast<const DrawRecord*>(bytes + sizeof(FrameHeader));
+
+        // The draw table goes to the GPU in a buffer of its own. A slot is
+        // free again when the pass that used it has finished.
+        TableSlot* slot = nullptr;
+        for (int i = 0; i < kTableSlots; i++) {
+            bool expected = false;
+            if (context->tables[i].busy.compare_exchange_strong(expected, true)) {
+                slot = &context->tables[i];
+                break;
+            }
+        }
+        id<MTLBuffer> table = slot != nullptr ? slot->buffer : nil;
+        if (table == nil || table.length < tableBytes) {
+            const NSUInteger length = tableBytes < 16384 ? 16384 : tableBytes * 2;
+            table = [context->device newBufferWithLength:length options:MTLResourceStorageModeShared];
+            if (table == nil) {
+                if (slot != nullptr) {
+                    slot->busy.store(false);
+                }
+                return -5;
+            }
+            table.label = @"Olivine draw table";
+            if (slot != nullptr) {
+                slot->buffer = table;
+            }
+        }
+        memcpy(table.contents, draws, tableBytes);
+
+        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = color;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(clearRed, clearGreen, clearBlue, clearAlpha);
+        pass.depthAttachment.texture = depth;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionStore;
+        pass.depthAttachment.clearDepth = 0.0;
+
+        id<MTLCommandBuffer> commandBuffer = [context->queue commandBuffer];
+        commandBuffer.label = @"Olivine LOD pass";
+        id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+        if (encoder == nil) {
+            if (slot != nullptr) {
+                slot->busy.store(false);
+            }
+            return -6;
+        }
+        encoder.label = @"Olivine LOD";
+        [encoder setDepthStencilState:context->depthState];
+        // The Y flip in the matrix turns the quads' counter-clockwise faces clockwise.
+        [encoder setFrontFacingWinding:MTLWindingClockwise];
+        [encoder setCullMode:MTLCullModeBack];
+        [encoder setVertexBuffer:table offset:0 atIndex:1];
+        [encoder setVertexBytes:header length:sizeof(FrameHeader) atIndex:2];
+        [encoder setFragmentBytes:header length:sizeof(FrameHeader) atIndex:2];
+
+        const int32_t blockCount = context->blockCount.load();
+        int32_t boundBlock = -1;
+        int32_t boundClipped = -1;
+        for (jint i = 0; i < drawCount; i++) {
+            const DrawRecord& draw = draws[i];
+            if (draw.block < 0 || draw.block >= blockCount || draw.quadCount <= 0 || draw.firstQuad < 0) {
+                continue;
+            }
+            const int32_t isClipped = (draw.flags & kDrawClipped) != 0 ? 1 : 0;
+            if (isClipped != boundClipped) {
+                [encoder setRenderPipelineState:isClipped ? context->clipped : context->opaque];
+                boundClipped = isClipped;
+            }
+            if (draw.block != boundBlock) {
+                [encoder setVertexBuffer:context->blocks[draw.block] offset:0 atIndex:0];
+                boundBlock = draw.block;
+            }
+            // The base vertex picks the first quad, so the same indices serve every draw.
+            for (int32_t done = 0; done < draw.quadCount; done += kQuadsPerDraw) {
+                const int32_t quads = draw.quadCount - done < kQuadsPerDraw ? draw.quadCount - done : kQuadsPerDraw;
+                [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                                    indexCount:static_cast<NSUInteger>(quads) * 6
+                                     indexType:MTLIndexTypeUInt16
+                                   indexBuffer:context->indices
+                             indexBufferOffset:0
+                                 instanceCount:1
+                                    baseVertex:static_cast<NSInteger>(draw.firstQuad + done) * 4
+                                  baseInstance:static_cast<NSUInteger>(i)];
+            }
+        }
+        [encoder endEncoding];
+
+        const int64_t serial = context->committed.fetch_add(1) + 1;
+        [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+            if (finished.status == MTLCommandBufferStatusError) {
+                context->failed.fetch_add(1, std::memory_order_relaxed);
+            }
+            context->completed.fetch_add(1, std::memory_order_relaxed);
+            const int64_t gpuNs = static_cast<int64_t>((finished.GPUEndTime - finished.GPUStartTime) * 1e9);
+            if (frameIndex >= 0 && frameIndex < context->gpuCapacity) {
+                context->gpuNs[frameIndex].store(gpuNs, std::memory_order_relaxed);
+            }
+            context->statSumNs.fetch_add(gpuNs, std::memory_order_relaxed);
+            context->statCount.fetch_add(1, std::memory_order_relaxed);
+            int64_t longest = context->statMaxNs.load(std::memory_order_relaxed);
+            while (longest < gpuNs && !context->statMaxNs.compare_exchange_weak(longest, gpuNs)) {
+            }
+            // Passes finish in the order they were committed, but be exact about it.
+            int64_t seen = context->completedSerial.load();
+            while (seen < serial && !context->completedSerial.compare_exchange_weak(seen, serial)) {
+            }
+            if (slot != nullptr) {
+                slot->busy.store(false);
+            }
+        }];
+        [commandBuffer commit];
+        return static_cast<jlong>(serial);
+    }
+}
+
+// The serial number of the newest pass the GPU has finished; 0 before the first.
+JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_completedSerial(JNIEnv*, jclass, jlong handle) {
+    LodContext* context = contextOf(handle);
+    return context == nullptr ? 0 : static_cast<jlong>(context->completedSerial.load());
+}
+
+// Copies the recorded GPU times, one per frame index, into `out`.
+JNIEXPORT void JNICALL Java_io_github_srjefers_olivine_metal_LodNative_gpuTimes(JNIEnv* env, jclass, jlong handle, jlongArray out) {
+    LodContext* context = contextOf(handle);
+    if (context == nullptr) {
+        return;
+    }
+    const jsize length = env->GetArrayLength(out);
+    for (jsize i = 0; i < length; i++) {
+        const jlong value = i < context->gpuCapacity ? context->gpuNs[i].load(std::memory_order_relaxed) : -1;
+        env->SetLongArrayRegion(out, i, 1, &value);
+    }
+}
+
+// GPU time of the passes finished since the last call: sum, count, longest.
+JNIEXPORT void JNICALL Java_io_github_srjefers_olivine_metal_LodNative_takeGpuStats(JNIEnv* env, jclass, jlong handle, jlongArray out) {
+    LodContext* context = contextOf(handle);
+    if (context == nullptr || env->GetArrayLength(out) < 3) {
+        return;
+    }
+    const jlong values[3] = {
+        context->statSumNs.exchange(0, std::memory_order_relaxed),
+        context->statCount.exchange(0, std::memory_order_relaxed),
+        context->statMaxNs.exchange(0, std::memory_order_relaxed),
+    };
+    env->SetLongArrayRegion(out, 0, 3, values);
+}
+
+// Passes committed, completed and failed so far, in that order.
+JNIEXPORT void JNICALL Java_io_github_srjefers_olivine_metal_LodNative_passCounts(JNIEnv* env, jclass, jlong handle, jlongArray out) {
+    LodContext* context = contextOf(handle);
+    if (context == nullptr || env->GetArrayLength(out) < 3) {
+        return;
+    }
+    const jlong values[3] = {
+        context->committed.load(std::memory_order_relaxed),
+        context->completed.load(std::memory_order_relaxed),
+        context->failed.load(std::memory_order_relaxed),
+    };
+    env->SetLongArrayRegion(out, 0, 3, values);
+}
+
+}  // extern "C"
