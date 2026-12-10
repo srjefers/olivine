@@ -1,6 +1,7 @@
 package io.github.srjefers.olivine.game;
 
 import io.github.srjefers.olivine.lod.ChunkColumns;
+import io.github.srjefers.olivine.lod.LevelBuilder;
 import io.github.srjefers.olivine.lod.Spans;
 import java.util.Arrays;
 import net.minecraft.world.level.block.Block;
@@ -9,8 +10,10 @@ import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.PalettedContainer;
 
 /**
- * Turns a chunk snapshot into columns. Runs on a worker; one builder per
- * thread, because it keeps its working arrays between chunks.
+ * Turns a chunk snapshot into columns: level 0 here, one column per block,
+ * and from it the coarser levels, which {@link LevelBuilder} makes. Runs on
+ * a worker; one builder per thread, because it keeps its working arrays
+ * between chunks.
  *
  * <p>A column is walked from the top down. Blocks that touch each other make
  * one run. A run is cut into spans where the colour changes, but only where
@@ -52,6 +55,7 @@ public final class ColumnBuilder {
 	private final int[] above = new int[ChunkColumns.SIZE * ChunkColumns.SIZE];
 	private final long[] column = new long[ChunkColumns.MAX_SPANS];
 	private long[] out = new long[2048];
+	private final LevelBuilder levels = new LevelBuilder();
 
 	// The snapshot's light, resolved per light section for the chunk being built.
 	private DataLayer[] sky;
@@ -90,7 +94,8 @@ public final class ColumnBuilder {
 			}
 		}
 		start[start.length - 1] = (short) total;
-		return new ChunkColumns(snapshot.chunkX, snapshot.chunkZ, start, Arrays.copyOf(this.out, total));
+		// Level 0 is done; the coarser levels are made from it.
+		return this.levels.build(snapshot.chunkX, snapshot.chunkZ, start, Arrays.copyOf(this.out, total), table.color);
 	}
 
 	/** Writes one number per block into {@link #cells}, in y, z, x order. */

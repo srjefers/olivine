@@ -378,8 +378,8 @@ public final class LodRenderer implements MainPass.Drawer {
 		long quads = 0L;
 		for (int i = 0, n = this.meshes.size(); i < n; i++) {
 			SectionMesh mesh = this.meshes.get(i);
-			float x0 = (float) ((double) LodStore.keyX(mesh.key) * size - cameraX);
-			float z0 = (float) ((double) LodStore.keyZ(mesh.key) * size - cameraZ);
+			float x0 = (float) ((double) LodStore.sectionX(mesh.key) * size - cameraX);
+			float z0 = (float) ((double) LodStore.sectionZ(mesh.key) * size - cameraZ);
 			float x1 = x0 + size;
 			float z1 = z0 + size;
 			// Across the ground, the section's nearest and farthest points from the camera.

@@ -52,7 +52,7 @@ public final class Lod {
 		final ColumnBuilder builder = new ColumnBuilder();
 		final SectionMesher mesher = new SectionMesher();
 		final QuadList quads = new QuadList();
-		final ChunkColumns[] grid = new ChunkColumns[LodStore.GRID * LodStore.GRID];
+		final ChunkColumns[] grid = new ChunkColumns[LodStore.MAX_GRID * LodStore.MAX_GRID];
 	}
 
 	private static final LodStore store = new LodStore();
@@ -248,16 +248,16 @@ public final class Lod {
 		int sectionZ = Math.floorDiv(columns.chunkZ, LodStore.SECTION_CHUNKS);
 		int inX = Math.floorMod(columns.chunkX, LodStore.SECTION_CHUNKS);
 		int inZ = Math.floorMod(columns.chunkZ, LodStore.SECTION_CHUNKS);
-		workers.requestMesh(LodStore.key(sectionX, sectionZ));
+		workers.requestMesh(LodStore.sectionKey(0, sectionX, sectionZ));
 		if (inX == 0) {
-			workers.requestMesh(LodStore.key(sectionX - 1, sectionZ));
+			workers.requestMesh(LodStore.sectionKey(0, sectionX - 1, sectionZ));
 		} else if (inX == LodStore.SECTION_CHUNKS - 1) {
-			workers.requestMesh(LodStore.key(sectionX + 1, sectionZ));
+			workers.requestMesh(LodStore.sectionKey(0, sectionX + 1, sectionZ));
 		}
 		if (inZ == 0) {
-			workers.requestMesh(LodStore.key(sectionX, sectionZ - 1));
+			workers.requestMesh(LodStore.sectionKey(0, sectionX, sectionZ - 1));
 		} else if (inZ == LodStore.SECTION_CHUNKS - 1) {
-			workers.requestMesh(LodStore.key(sectionX, sectionZ + 1));
+			workers.requestMesh(LodStore.sectionKey(0, sectionX, sectionZ + 1));
 		}
 	}
 
@@ -275,14 +275,15 @@ public final class Lod {
 		long builtFor = generation.get();
 		// Taken before the store is read: of two meshes of one section, the one with the higher stamp saw the newer chunks.
 		long stamp = meshStamp.incrementAndGet();
-		int own = store.sectionChunks(LodStore.keyX(sectionKey), LodStore.keyZ(sectionKey), bench.grid, builtFor);
+		int level = LodStore.sectionLevel(sectionKey);
+		int own = store.sectionChunks(level, LodStore.sectionX(sectionKey), LodStore.sectionZ(sectionKey), bench.grid, builtFor);
 		if (own <= 0) {
 			return;
 		}
 		long start = System.nanoTime();
 		bench.quads.clear();
-		bench.mesher.mesh(bench.grid, BlockTable.get().color, bench.quads);
-		Arrays.fill(bench.grid, null);
+		bench.mesher.mesh(bench.grid, level, BlockTable.get().color, bench.quads);
+		Arrays.fill(bench.grid, 0, LodStore.gridSide(level) * LodStore.gridSide(level), null);
 		QuadArena.Range range = null;
 		if (bench.quads.count() > 0) {
 			range = arena.store(bench.quads);
@@ -296,7 +297,7 @@ public final class Lod {
 		meshed.incrementAndGet();
 		maxMeshNs.accumulateAndGet(took, Math::max);
 		renderer.publish(new LodRenderer.MeshUpdate(
-			sectionKey, builtFor, stamp, range, bench.quads.faceEnds(), bench.quads.minHeight(), bench.quads.maxHeight()));
+			sectionKey, builtFor, stamp, range, bench.quads.runEnds(), bench.quads.minHeight(), bench.quads.maxHeight()));
 	}
 
 	/** Asks again for the sections that could not be meshed earlier. Any thread. */
