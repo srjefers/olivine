@@ -149,42 +149,42 @@ Whether the LOD really is drawn out of order with the setting off was not tried.
 
 ### The benchmark
 
-Three clean flights of the LOD, the middle one of the three, with the lowest and highest in brackets. They were flown on battery power; session A's were flown on mains power.
+Three clean flights of the LOD on mains power, as session A's were: the middle one of the three, with the lowest and highest in brackets.
 
 | Measure | Session A | Now |
 |---|---|---|
 | Quads per frame | 0.806 million, in 151 sections | 0.806 million, in 151 sections |
 | Quads held, and their Metal memory | 4.31 million, 80 MB | 4.31 million, 80 MB |
 | Heap of the columns | 66.8 MB for 7,351 chunks | 66.8 MB for 7,351 chunks |
-| The pass's GPU time | 1.97 ms (1.96 to 1.97) | 1.99 ms (1.96 to 2.00) |
-| The same at p99 | 2.73 ms (2.66 to 2.74) | 2.46 ms (2.44 to 2.47) |
-| The frame's GPU time, busy | 4.83 ms, 6.30 at p99 | 4.86 ms (4.81 to 4.90), 6.19 at p99 |
-| The frame's GPU time, added up | 6.44 ms, 8.32 at p99 | 6.50 ms (6.39 to 6.54), 8.24 at p99 |
-| The LOD on the render thread | 0.06 ms, 0.13 at p99 | 0.06 ms, 0.12 at p99 |
+| The pass's GPU time | 1.97 ms (1.96 to 1.97) | 1.96 ms (1.92 to 2.00) |
+| The same at p99 | 2.73 ms (2.66 to 2.74) | 2.66 ms (2.47 to 2.67) |
+| The frame's GPU time, busy | 4.83 ms, 6.30 at p99 | 4.84 ms (4.71 to 4.91), 6.35 at p99 |
+| The frame's GPU time, added up | 6.44 ms, 8.32 at p99 | 6.44 ms (6.23 to 6.57), 8.40 at p99 |
+| The LOD on the render thread | 0.06 ms, 0.13 at p99 | 0.06 ms, 0.11 at p99 |
 | Capture | 0.003 ms, 0.06 at p99, 0.12 at most | 0.003 ms, 0.06 at p99, 0.11 at most |
-| A worker builds a chunk, and meshes a section | 0.6 ms, 1.3 ms | 0.6 ms, 1.3 ms |
-| Hitches | 0, 3 and 1 | 0, 1 and 1 |
-| Peak footprint | 4,637 MB (4,589 to 4,669) | 4,605 MB (4,604 to 4,637) |
+| A worker builds a chunk, and meshes a section | 0.61 ms, 1.27 ms | 0.61 ms, 1.25 ms |
+| Hitches | 0, 3 and 1 | 0, 2 and 1 |
+| Peak footprint | 4,637 MB (4,589 to 4,669) | 4,572 MB (4,501 to 4,640) |
 
-The LOD draws what it drew, and its costs are where they were, within what one flight differs from the next. In each flight every pass committed was completed and none failed: 26,333, 26,319 and 26,282. The columns for the game's blocking calls are filled, so the timing mixins are in place in a flight.
+The LOD draws what it drew, and its costs are where they were, within what one flight differs from the next. In each flight every pass committed was completed and none failed: 26,350, 26,318 and 26,299. The columns for the game's blocking calls are filled, so the timing mixins are in place in a flight.
 
-The one figure that moved is the pass's p99: 0.27 ms lower than in session A, and where phase 1 had it (2.45). Nothing this session changed is on the GPU's path. A flight of the code as it was before the session was tried twice for comparison, and both were disturbed, so this is not settled by measurement.
+**On battery power.** The session did not check the power source before it flew, and its first three flights were flown with the Mac unplugged. They were flown again on mains power when you asked, and those are the ones in the table. The battery flights agree with it: the pass took 1.99 ms (1.96 to 2.00) and 2.46 at p99 (2.44 to 2.47), the GPU was busy with a frame for 4.86 ms and 6.19 at p99, the LOD took 0.06 ms on the render thread, the hitches were 0, 1 and 1, and the footprint peaked at 4,605 MB. The render thread used 0.80 ms of CPU time per frame in both sets, so the 0.1 ms that the plan gives for battery power did not show in these flights.
+
+**The pass's p99 sits at one of two levels**, about 2.45 ms or about 2.70 ms, and with the same code it changes from one flight to the next: 2.66, 2.67 and 2.47 in the three flights of the table. Phase 1's three were at 2.44 to 2.45, session A's at 2.66 to 2.74 and the battery flights at 2.44 to 2.47. The median does not move with it. What decides the level is not known. A flight of the code as it was before the session was tried twice for comparison, on battery power, and both were disturbed.
 
 ### Also seen
 
 - **A locked screen.** One of the launches with a broken mixin ran while the Mac's screen was locked. The game drew about a frame a second, and the launch took 21 minutes in place of 45 seconds. `bench/bench.sh` does not notice a locked screen.
-- **Flights the display did not pace.** One flight of the LOD was disturbed for most of its length, and the two flights of the earlier code for all of it: the game ran at about 213 frames per second. In those two the same pass, with the same quads, took 0.57 ms on the GPU, and the frame kept the GPU busy for 1.42 and 1.43 ms; paced, they take 1.99 and 4.86 ms. A guess, not followed: at 120 frames per second the GPU has little to do and runs slowly, and the paced figures measure that. It bears on the GPU limit that phase 2 has to judge.
-- **Three of the six flights were disturbed** this evening, against two of the eleven that session A names. What makes the display stop pacing the game is not known.
-
-### Left to your judgement
-
-- Whether the three flights are flown again on mains power before the round is closed. Assumed until you say: no. The plan puts the cost of battery power at 0.1 ms of CPU time per frame, and the figures above show no added cost even so.
+- **Flights the display did not pace.** One flight of the LOD was disturbed for most of its length, and the two flights of the earlier code for all of it: the game ran at about 213 frames per second. In those two the same pass, with the same quads, took 0.57 ms on the GPU, and the frame kept the GPU busy for 1.42 and 1.43 ms; paced, on the same battery power, they took 1.99 and 4.86 ms. A guess, not followed: at 120 frames per second the GPU has little to do and runs slowly, and the paced figures measure that. It bears on the GPU limit that phase 2 has to judge.
+- **Three of the nine flights were disturbed** this evening, all three on battery power: one of the LOD's and the two of the earlier code. Session A names two disturbed among its eleven, on mains power. What makes the display stop pacing the game is not known.
+- **The power source.** `bench/bench.sh` records it with each run and does not say when the Mac is on battery power.
 
 ### Runs
 
 - At the viewpoints, with the LOD as it is: `20261210-201138-lod-hooks`, `20261210-220633-lod-early` (screenshots recorded during the tick) and `20261210-220847-lod-mvksync`.
 - Forced: `20261210-201239-lod-notarget1` and `20261210-201329-lod-notarget2` (mixin targets), `20261210-220714-lod-failpass` (a failed pass) and `20261210-220928-lod-mvkasync` (MoltenVK).
-- Flights of the LOD: `20261210-221021-lod`, `20261210-221804-lod` and `20261210-222207-lod`. Disturbed and not counted: `20261210-221412-lod`.
-- Flights of the earlier code, commit `990cbd0`, both disturbed: `20261210-222615-lod-before` and `20261210-223043-lod-before`.
+- Flights of the LOD on mains power, the ones in the table: `20261210-224217-lod`, `20261210-224609-lod` and `20261210-225000-lod`.
+- Flights of the LOD on battery power: `20261210-221021-lod`, `20261210-221804-lod` and `20261210-222207-lod`. Disturbed and not counted: `20261210-221412-lod`.
+- Flights of the earlier code, commit `990cbd0`, on battery power and both disturbed: `20261210-222615-lod-before` and `20261210-223043-lod-before`.
 
 The logs and the raw files are in `run/bench/results/` on the dev Mac, and the screenshots in `run/screenshots/` under the same names. Git ignores both.
