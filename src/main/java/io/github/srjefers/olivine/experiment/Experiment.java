@@ -22,6 +22,8 @@ import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import io.github.srjefers.olivine.Olivine;
 import io.github.srjefers.olivine.bench.BenchDriver;
 import io.github.srjefers.olivine.game.FrameHooks;
+import io.github.srjefers.olivine.game.LateScreenshots;
+import io.github.srjefers.olivine.game.MainPass;
 import io.github.srjefers.olivine.game.MoltenVkExport;
 import io.github.srjefers.olivine.metal.MetalNative;
 import io.github.srjefers.olivine.metal.NativeLibrary;
@@ -149,6 +151,8 @@ public final class Experiment {
 			return;
 		}
 		Olivine.LOG.info("Phase 0 experiment on: mode={} draws={}", MODE, DRAWS);
+		MainPass.setDrawer(Experiment::beforeMainPass);
+		LateScreenshots.setDrawsAhead(MODE == Mode.ROUTE1 && !Boolean.getBoolean("olivine.experiment.earlyScreenshots"));
 		BenchDriver.rendererInfo = Experiment::describe;
 		BenchDriver.metalBytes = () -> export == null ? -1L : MetalNative.deviceAllocatedBytes(export.mtlDevice);
 		BenchDriver.lodGpuNsByFrame = () -> {
@@ -186,7 +190,7 @@ public final class Experiment {
 	 * @return true when a Metal pass has cleared and drawn into both textures,
 	 *     so the game's pass must load them instead of clearing
 	 */
-	public static boolean beforeMainPass(LevelRenderState state, GpuTexture color, GpuTexture depth, Vector4fc clearColor) {
+	private static boolean beforeMainPass(LevelRenderState state, GpuTexture color, GpuTexture depth, Vector4fc clearColor) {
 		if (MODE == Mode.NONE) {
 			return false;
 		}

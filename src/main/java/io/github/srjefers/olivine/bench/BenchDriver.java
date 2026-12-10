@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -47,7 +48,7 @@ import net.minecraft.world.phys.Vec3;
  * only stores numbers in arrays.
  */
 public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.FrameListener {
-	private enum Phase { BOOT, ENTERING, STOPS, SETTLE, FLY, SHOTS, FINISHING, DONE }
+	private enum Phase { BOOT, ENTERING, STOPS, PRELAP, SETTLE, FLY, SHOTS, FINISHING, DONE }
 
 	/** One place the driver goes to and waits at. */
 	private record Stop(String name, Route.Pose pose) { }
@@ -69,6 +70,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	 * for the window's next drawable, or -1 when nothing measures it.
 	 */
 	public static volatile LongSupplier drawableWaitNs = () -> -1L;
+	/** Set by the LOD: false while chunks wait to be copied, built or meshed. */
+	public static volatile BooleanSupplier lodIdle = () -> true;
 	/** Set by the renderer: extra header lines for the CSV. */
 	public static volatile Supplier<Map<String, String>> rendererInfo = Map::of;
 
@@ -88,8 +91,14 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	private int lastChunkCount = -1;
 	private int afterSettleTicks;
 
+	/** The lap before the measured flight is flown at this many times the route's speed. */
+	private static final int PRELAP_SPEED = 2;
+	private int prelapTick;
 	private int flyTick;
 	private long flyStartNs;
+	/** Frames drawn since the chunks settled at the current viewpoint. */
+	private int stillFrames;
+	private long stillStartNs;
 	/** The file name of a screenshot to take at the end of the current frame, or null. */
 	private String pendingShot;
 	private long lastFrameNs;
@@ -118,11 +127,13 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	@Override
 	public void onFrameEnd(long nowNs) {
 		long lodCpu = FrameHooks.takeLodCpuNs();
+		long capture = FrameHooks.takeCaptureNs();
 		// This runs on the render thread, so the difference is the CPU time that thread used in the frame.
 		long renderCpuNow = this.renderThreadClock.nowNs();
 		long renderCpu = renderCpuNow - this.lastRenderCpuNs;
 		this.lastRenderCpuNs = renderCpuNow;
 		long drawableWait = drawableWaitNs.getAsLong();
+		this.stillFrames++;
 		if (this.phase == Phase.FLY) {
 			Minecraft mc = Minecraft.getInstance();
 			this.log.add(
@@ -139,7 +150,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 				FrameHooks.queueSubmitNs,
 				FrameHooks.awaitNs,
 				renderCpu,
-				drawableWait);
+				drawableWait,
+				capture);
 			frameIndexSink.accept(this.log.count());
 		}
 		this.lastFrameNs = nowNs;
@@ -168,6 +180,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			case BOOT -> this.boot(mc);
 			case ENTERING -> this.entering(mc);
 			case STOPS -> this.visitStops(mc);
+			case PRELAP -> this.prelap(mc);
 			case SETTLE -> this.settleBeforeFlight(mc);
 			case FLY -> this.fly(mc);
 			case SHOTS -> this.takeShots(mc);
@@ -292,7 +305,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			case RUN -> {
 				place(player, Route.at(0), true);
 				this.resetSettle();
-				this.to(Phase.SETTLE);
+				this.prelapTick = 0;
+				this.to(BenchConfig.PRELAP ? Phase.PRELAP : Phase.SETTLE);
 			}
 			case SHOTS -> {
 				if (!mc.gui.hud.isHidden()) {
@@ -349,6 +363,17 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			return;
 		}
 		this.afterSettleTicks++;
+		if (this.afterSettleTicks == 1) {
+			this.stillFrames = 0;
+			this.stillStartNs = System.nanoTime();
+		}
+		if (this.afterSettleTicks == 60) {
+			// The frame rate standing still here, for comparing settings.
+			double seconds = (System.nanoTime() - this.stillStartNs) / 1e9;
+			Olivine.LOG.info("Standing at {}: {} frames in {} s, {} per second, {} ms each", stop.name(), this.stillFrames,
+				String.format("%.2f", seconds), String.format("%.1f", this.stillFrames / seconds),
+				String.format("%.3f", seconds * 1000.0 / Math.max(1, this.stillFrames)));
+		}
 		if (this.afterSettleTicks == 60) {
 			String file = BenchConfig.VARIANT + "-" + stop.name() + ".png";
 			if (BenchConfig.EARLY_SHOTS) {
@@ -432,9 +457,35 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	// ---- the measured flight --------------------------------------------
 
+	/** One lap of the route, not recorded, so that the measured flight looks at land it has visited. */
+	private void prelap(Minecraft mc) {
+		if (!this.chunksAround(mc)) {
+			// Wait at the start until the chunks there are loaded, as a flight does.
+			return;
+		}
+		this.prelapTick += PRELAP_SPEED;
+		if (this.prelapTick >= Route.LOOP_TICKS) {
+			Olivine.LOG.info("Lap before the flight done in {} ticks", this.phaseTicks);
+			place(mc.player, Route.at(0), true);
+			this.resetSettle();
+			this.to(Phase.SETTLE);
+			return;
+		}
+		place(mc.player, Route.at(this.prelapTick), false);
+	}
+
+	/** True once the chunks around the start have loaded; after that the lap does not wait again. */
+	private boolean chunksAround(Minecraft mc) {
+		if (this.prelapTick > 0) {
+			return true;
+		}
+		place(mc.player, Route.at(0), true);
+		return this.chunksSettled(mc, 40, 20, 20 * 120, false);
+	}
+
 	private void settleBeforeFlight(Minecraft mc) {
 		place(mc.player, Route.at(0), true);
-		if (this.chunksSettled(mc, 100, 60, 20 * 120, true)) {
+		if (this.chunksSettled(mc, 100, 60, 20 * 120, true) && (lodIdle.getAsBoolean() || this.settleTicks >= 20 * 120)) {
 			Olivine.LOG.info("Starting the route after {} ticks, {} chunks missing", this.settleTicks, this.lastChunkCount);
 			this.flyTick = 0;
 			this.flyStartNs = System.nanoTime();
@@ -477,6 +528,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		header.put("route", Route.describe());
 		header.put("warmup_ticks", Integer.toString(Route.WARMUP_TICKS));
 		header.put("measured_ticks", Integer.toString(Route.MEASURED_TICKS));
+		header.put("prelap", BenchConfig.PRELAP ? "one lap at " + PRELAP_SPEED + "x" : "none");
 		header.putAll(rendererInfo.get());
 		Path out = mc.gameDirectory.toPath().resolve(BenchConfig.OUT);
 		try {
@@ -555,6 +607,12 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	private static List<Stop> poses() {
 		List<Stop> list = new ArrayList<>();
+		if (BenchConfig.ROUTE_POSES > 0) {
+			for (int i = 0; i < BenchConfig.ROUTE_POSES; i++) {
+				list.add(new Stop("route-" + i, Route.at(i * Route.LOOP_TICKS / BenchConfig.ROUTE_POSES)));
+			}
+			return list;
+		}
 		String spec = BenchConfig.POSES.isBlank() ? Viewpoints.SPEC : BenchConfig.POSES;
 		for (String item : spec.split(";")) {
 			String[] f = item.trim().split(",");
@@ -573,7 +631,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		Options o = mc.options;
 		GraphicsPreset.FANCY.apply(mc);
 		o.graphicsPreset().set(GraphicsPreset.FANCY);
-		o.renderDistance().set(12);
+		o.renderDistance().set(BenchConfig.RENDER_DISTANCE);
 		o.simulationDistance().set(8);
 		o.enableVsync().set(false);
 		o.framerateLimit().set(260);

@@ -17,8 +17,13 @@ public final class FrameHooks {
 
 	private static volatile FrameListener listener;
 
+	/** Runs once per frame on the render thread, after the frame is presented. */
+	private static volatile Runnable frameTask;
+
 	/** Nanoseconds spent in Olivine's own render-thread work during the current frame. */
 	private static long lodCpuNs;
+	/** Nanoseconds spent copying chunks for the LOD during the current frame. */
+	private static long captureNs;
 
 	/**
 	 * Nanoseconds the render thread spent inside the game's three blocking
@@ -53,19 +58,42 @@ public final class FrameHooks {
 		return v;
 	}
 
+	public static void setFrameTask(Runnable task) {
+		frameTask = task;
+	}
+
+	/** Adds main-thread time spent copying chunks in this frame. */
+	public static void addCaptureNs(long ns) {
+		captureNs += ns;
+	}
+
+	/** Returns the capture time of the frame that just ended and starts a new count. */
+	public static long takeCaptureNs() {
+		long v = captureNs;
+		captureNs = 0L;
+		return v;
+	}
+
 	/** True while something records frames, so the mixins know whether to time the game's calls. */
 	public static boolean timing() {
 		return listener != null;
 	}
 
+	/** The frame is fully recorded; the game submits it next. */
 	public static void beforeSubmit() {
 		FrameListener l = listener;
 		if (l != null) {
 			l.onBeforeSubmit();
 		}
+		LateScreenshots.beforeSubmit();
+		MainPass.beforeSubmit();
 	}
 
 	public static void frameEnd() {
+		Runnable task = frameTask;
+		if (task != null) {
+			task.run();
+		}
 		FrameListener l = listener;
 		if (l != null) {
 			l.onFrameEnd(System.nanoTime());

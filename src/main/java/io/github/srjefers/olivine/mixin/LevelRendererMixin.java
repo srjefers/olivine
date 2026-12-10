@@ -6,7 +6,7 @@ import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
-import io.github.srjefers.olivine.experiment.Experiment;
+import io.github.srjefers.olivine.game.MainPass;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.function.Supplier;
@@ -42,7 +42,7 @@ abstract class LevelRendererMixin {
 		CommandEncoder encoder, Supplier<String> label, RenderPassLayout layout, GpuTextureView color, Optional<Vector4fc> clearColor,
 		GpuTextureView depth, OptionalDouble clearDepth, Operation<RenderPass> original) {
 		if (clearColor.isPresent() && depth != null
-			&& Experiment.beforeMainPass(this.levelRenderState, color.texture(), depth.texture(), clearColor.get())) {
+			&& MainPass.before(this.levelRenderState, color.texture(), depth.texture(), clearColor.get())) {
 			return original.call(encoder, label, layout, color, Optional.empty(), depth, OptionalDouble.empty());
 		}
 		return original.call(encoder, label, layout, color, clearColor, depth, clearDepth);

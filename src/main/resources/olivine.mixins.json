@@ -6,6 +6,7 @@
 		"FrontendGpuDeviceAccessor",
 		"LevelRendererMixin",
 		"MinecraftMixin",
+		"ScreenshotMixin",
 		"VulkanCommandEncoderMixin"
 	],
 	"injectors": {
