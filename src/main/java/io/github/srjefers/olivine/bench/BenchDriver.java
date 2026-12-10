@@ -4,6 +4,8 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.device.DeviceInfo;
 import io.github.srjefers.olivine.Olivine;
 import io.github.srjefers.olivine.game.FrameHooks;
+import io.github.srjefers.olivine.game.Hooks;
+import io.github.srjefers.olivine.game.LateScreenshots;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -50,8 +52,20 @@ import net.minecraft.world.phys.Vec3;
 public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.FrameListener {
 	private enum Phase { BOOT, ENTERING, STOPS, PRELAP, SETTLE, FLY, SHOTS, FINISHING, DONE }
 
-	/** One place the driver goes to and waits at. */
-	private record Stop(String name, Route.Pose pose) { }
+	/**
+	 * One place the driver goes to and waits at.
+	 *
+	 * @param shot whether SHOTS takes a screenshot here
+	 * @param commands run on the server once the chunks here have settled
+	 */
+	record Stop(String name, Route.Pose pose, boolean shot, String... commands) {
+		Stop(String name, Route.Pose pose) {
+			this(name, pose, true);
+		}
+	}
+
+	/** After a stop's commands the driver waits this many ticks: a change of dimension or of light has to reach the client. */
+	private static final int COMMAND_WAIT_TICKS = 200;
 
 	/** Frames recorded per run at most; about 20 MB of arrays. */
 	private static final int LOG_CAPACITY = 400_000;
@@ -61,8 +75,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	public static volatile LongSupplier metalBytes = () -> -1L;
 	/** Set by the renderer: GPU time of the LOD pass per recorded frame, or null. */
 	public static volatile Supplier<long[]> lodGpuNsByFrame = () -> null;
-	/** Set by the renderer: GPU time of all the command buffers of each recorded frame, or null. */
-	public static volatile Supplier<long[]> queueGpuNsByFrame = () -> null;
+	/**
+	 * Set by the renderer: for the command buffers of each recorded frame, their summed GPU time, the time during
+	 * which at least one of them was running, and how many there were, as MetalNative.queueTimesByFrame gives them; or null.
+	 */
+	public static volatile Supplier<long[][]> queueGpuNsByFrame = () -> null;
 	/** Set by the renderer: told the index of the recorded frame being drawn, or -1 when none is. */
 	public static volatile IntConsumer frameIndexSink = index -> { };
 	/**
@@ -237,6 +254,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			this.fail(mc, "the graphics backend is " + device.backendName() + ", not Vulkan");
 			return;
 		}
+		if (BenchConfig.MODE == BenchConfig.Mode.RUN && Hooks.failure() != null) {
+			// Frames are counted and timed by the hooks.
+			this.fail(mc, "no frame can be recorded: " + Hooks.failure());
+			return;
+		}
 
 		File saveDir = new File(new File(mc.gameDirectory, "saves"), BenchConfig.WORLD);
 		if (BenchConfig.MODE == BenchConfig.Mode.GENERATE && !BenchConfig.EXTEND) {
@@ -353,19 +375,36 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	private void takeShots(Minecraft mc) {
 		if (this.stopIndex >= this.stops.size()) {
-			Olivine.LOG.info("BENCH SHOTS DONE: {} screenshots", this.stops.size());
+			Olivine.LOG.info("BENCH SHOTS DONE: {} screenshots, {} put off to the end of their frame",
+				this.stops.size(), LateScreenshots.putOffCount());
 			this.to(Phase.FINISHING);
+			return;
+		}
+		if (mc.player == null || mc.level == null || mc.gui.screen() != null) {
+			// Between two dimensions.
 			return;
 		}
 		Stop stop = this.stops.get(this.stopIndex);
 		place(mc.player, stop.pose(), true);
-		if (this.afterSettleTicks == 0 && !this.chunksSettled(mc, 60, 40, 20 * 90, true)) {
+		if (this.afterSettleTicks == 0
+			&& (!this.chunksSettled(mc, 60, 40, 20 * 90, true) || !lodIdle.getAsBoolean() && this.settleTicks < 20 * 90)) {
 			return;
 		}
 		this.afterSettleTicks++;
 		if (this.afterSettleTicks == 1) {
 			this.stillFrames = 0;
 			this.stillStartNs = System.nanoTime();
+			if (stop.commands().length > 0) {
+				Olivine.LOG.info("Stop {}: running {} commands", stop.name(), stop.commands().length);
+				this.runServerCommands(mc, stop.commands());
+			}
+		}
+		if (!stop.shot()) {
+			if (this.afterSettleTicks >= (stop.commands().length > 0 ? COMMAND_WAIT_TICKS : 20)) {
+				this.stopIndex++;
+				this.startStop(mc);
+			}
+			return;
 		}
 		if (this.afterSettleTicks == 60) {
 			// The frame rate standing still here, for comparing settings.
@@ -376,8 +415,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 		if (this.afterSettleTicks == 60) {
 			String file = BenchConfig.VARIANT + "-" + stop.name() + ".png";
-			if (BenchConfig.EARLY_SHOTS) {
+			if (BenchConfig.EARLY_SHOTS || Hooks.failure() != null) {
 				// The way the game's own screenshot key does it: the copy is recorded before this frame's level is drawn.
+				// It is also the only way left when Olivine's hooks are not in the game.
 				Screenshot.grab(mc.gameDirectory, file, mc.gameRenderer.mainRenderTarget(), 1, message -> { });
 			} else {
 				this.pendingShot = file;
@@ -423,8 +463,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.settleTicks++;
 		this.lastChunkCount = missing;
 		IntegratedServer server = mc.getSingleplayerServer();
+		ServerLevel serverLevel = server == null ? null : server.getLevel(mc.level.dimension());
 		// A count read from another thread; good enough to see that the server has no chunk work left.
-		boolean serverIdle = server == null || server.overworld().getChunkSource().getPendingTasksCount() == 0;
+		boolean serverIdle = serverLevel == null || serverLevel.getChunkSource().getPendingTasksCount() == 0;
 		if (missing == 0 && serverIdle) {
 			this.stableTicks++;
 		} else {
@@ -530,9 +571,21 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		header.put("measured_ticks", Integer.toString(Route.MEASURED_TICKS));
 		header.put("prelap", BenchConfig.PRELAP ? "one lap at " + PRELAP_SPEED + "x" : "none");
 		header.putAll(rendererInfo.get());
+		long[][] queue = queueGpuNsByFrame.get();
+		if (queue != null) {
+			long most = 0L;
+			int unknown = 0;
+			for (int i = 0; i < this.log.count() && i < queue[0].length; i++) {
+				most = Math.max(most, queue[2][i]);
+				if (queue[0][i] >= 0L && queue[1][i] < 0L) {
+					unknown++;
+				}
+			}
+			header.put("queue_buffers", "most_per_frame=" + most + " frames_without_busy_time=" + unknown);
+		}
 		Path out = mc.gameDirectory.toPath().resolve(BenchConfig.OUT);
 		try {
-			this.log.write(out, header, lodGpuNsByFrame.get(), queueGpuNsByFrame.get(), 0L);
+			this.log.write(out, header, lodGpuNsByFrame.get(), queue == null ? null : queue[0], queue == null ? null : queue[1], 0L);
 			Olivine.LOG.info("BENCH DONE: {} frames written to {}", this.log.count(), out);
 		} catch (Exception e) {
 			Olivine.LOG.error("BENCH FAILED: could not write " + out, e);
@@ -607,6 +660,10 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	private static List<Stop> poses() {
 		List<Stop> list = new ArrayList<>();
+		if (!BenchConfig.SCENE.isBlank() && BenchConfig.MODE == BenchConfig.Mode.SHOTS) {
+			list.addAll(Scenes.stops(BenchConfig.SCENE));
+			return list;
+		}
 		if (BenchConfig.ROUTE_POSES > 0) {
 			for (int i = 0; i < BenchConfig.ROUTE_POSES; i++) {
 				list.add(new Stop("route-" + i, Route.at(i * Route.LOOP_TICKS / BenchConfig.ROUTE_POSES)));

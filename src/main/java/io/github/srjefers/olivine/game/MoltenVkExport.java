@@ -1,8 +1,11 @@
 package io.github.srjefers.olivine.game;
 
 import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
+import java.nio.ByteBuffer;
+import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.JNI;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VK;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK11;
@@ -23,6 +26,9 @@ import org.lwjgl.vulkan.VkQueue;
  */
 public final class MoltenVkExport {
 	private static final String EXPORT = "vkExportMetalObjectsEXT";
+	private static final String GET_CONFIGURATION = "vkGetMoltenVKConfigurationMVK";
+	/** MoltenVK's configuration starts with three 32-bit fields: debugMode, shaderConversionFlipVertexY, synchronousQueueSubmits. */
+	private static final int SYNCHRONOUS_SUBMITS_OFFSET = 8;
 
 	private final VkDevice vkDevice;
 	private final long exportFunction;
@@ -80,6 +86,43 @@ public final class MoltenVkExport {
 		report.append("; used=").append(found.path);
 		return new Result(new MoltenVkExport(vk, found.exportFunction, found.mtlDevice, found.mtlQueue, found.path, report.toString()),
 			report.toString());
+	}
+
+	/**
+	 * Reads how MoltenVK submits the game's commands.
+	 *
+	 * <p>A Metal pass committed before the game's submit runs ahead of the
+	 * game's frame only if MoltenVK commits the game's commands on the thread
+	 * that submits them. That is its default. With
+	 * MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS off it hands every submit to a
+	 * queue of its own, and the order is no longer ours to set.
+	 *
+	 * <p>{@code vkGetMoltenVKConfigurationMVK} copies as many bytes of the
+	 * configuration as it is asked for, and answers VK_INCOMPLETE when that is
+	 * not all of it; the first twelve are asked for. It gives the global
+	 * configuration, which is the build's settings and the environment
+	 * variables. An instance takes a copy of it when it is made, and the queue
+	 * reads the setting once, when it is made. Settings the game handed over
+	 * with its instance would not show here; 26.4 hands over none.
+	 *
+	 * @return 1 when submits are synchronous, 0 when they are not, -1 when the setting could not be read
+	 */
+	public static int synchronousSubmits() {
+		// The library's own symbol: a function outside the Vulkan API is not found through the instance or the device.
+		long function = VK.getFunctionProvider().getFunctionAddress(GET_CONFIGURATION);
+		if (function == 0L) {
+			return -1;
+		}
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			int wanted = SYNCHRONOUS_SUBMITS_OFFSET + Integer.BYTES;
+			ByteBuffer configuration = stack.calloc(wanted);
+			PointerBuffer size = stack.mallocPointer(1).put(0, wanted);
+			int result = JNI.callPPPI(0L, MemoryUtil.memAddress(configuration), MemoryUtil.memAddress(size), function);
+			if (result < 0 || size.get(0) < wanted) {
+				return -1;
+			}
+			return configuration.getInt(SYNCHRONOUS_SUBMITS_OFFSET) != 0 ? 1 : 0;
+		}
 	}
 
 	/** The Metal texture behind a Vulkan image, or 0. The pointer is valid as long as the image is. */

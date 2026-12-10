@@ -48,6 +48,15 @@ public final class LodNative {
 	/** The serial number of the newest pass the GPU has finished; 0 before the first. */
 	public static native long completedSerial(long context);
 
+	/** How many passes the GPU has finished with an error. Cheap enough to ask every frame. */
+	public static native long failedPasses(long context);
+
+	/** What Metal said about the first pass that failed; null when none has, or when the text is not written yet. */
+	public static native String passFailure(long context);
+
+	/** Debug: the next pass drawn is counted as failed once the GPU has finished it. */
+	public static native void failNextPass(long context);
+
 	/** Fills {@code out} with the GPU time of each recorded frame's pass in nanoseconds; -1 where unknown. */
 	public static native void gpuTimes(long context, long[] out);
 

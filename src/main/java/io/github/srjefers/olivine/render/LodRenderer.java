@@ -76,6 +76,8 @@ public final class LodRenderer implements MainPass.Drawer {
 	private static final float DEPTH_SCALE = 1.0F - 1.0F / 2048.0F;
 	/** The game draws real terrain at least this many blocks short of its render distance, wherever the camera is in its chunk. */
 	private static final int CLIP_MARGIN = 16;
+	/** Debug: with {@code -Dolivine.debug.failPass=n} the n-th pass drawn is counted as failed, to see the LOD turn itself off. */
+	private static final long FAIL_PASS = Long.getLong("olivine.debug.failPass", 0L);
 
 	private final Runnable onReady;
 
@@ -206,11 +208,18 @@ public final class LodRenderer implements MainPass.Drawer {
 			this.lastSections = 0;
 			this.lastDraws = 0;
 			this.lastQuads = 0L;
-			if (!this.ready(color, depth)) {
+			if (this.failure != null || !this.ready(color, depth)) {
 				return false;
 			}
 			long ctx = this.context;
 			if (ctx == 0L) {
+				return false;
+			}
+			if (LodNative.failedPasses(ctx) > 0L) {
+				// The GPU reports a failure after the frame is gone, so the game has loaded what that pass
+				// should have drawn. Nothing more is drawn: from this frame on the game's pass clears again.
+				String why = LodNative.passFailure(ctx);
+				this.fail("a Metal pass failed on the GPU: " + (why == null ? "the reason is not known yet" : why));
 				return false;
 			}
 			this.takeArrived();
@@ -230,6 +239,9 @@ public final class LodRenderer implements MainPass.Drawer {
 			int draws = this.listVisible(state.cameraRenderState, options.renderDistance);
 			if (draws == 0) {
 				return false;
+			}
+			if (FAIL_PASS > 0L && this.lastPass + 1L == FAIL_PASS) {
+				LodNative.failNextPass(ctx);
 			}
 			long pass = LodNative.drawPass(
 				ctx, this.mtlColor, this.mtlDepth, this.frame, draws,
@@ -501,6 +513,18 @@ public final class LodRenderer implements MainPass.Drawer {
 			return;
 		}
 		MoltenVkExport opened = result.export();
+		int synchronous = MoltenVkExport.synchronousSubmits();
+		this.exportReport += "; synchronous submits=" + (synchronous == 1 ? "on" : synchronous == 0 ? "off" : "not read");
+		Olivine.LOG.info("MoltenVK submits: {}", synchronous == 1 ? "synchronous" : synchronous == 0 ? "from a queue of its own" : "not read");
+		if (synchronous == 0) {
+			this.fail("MoltenVK is set to submit from a queue of its own (MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS is off), "
+				+ "so the LOD could be drawn after the game's frame instead of before it");
+			return;
+		}
+		if (synchronous < 0) {
+			this.fail("how MoltenVK submits could not be read, so the LOD could be drawn after the game's frame instead of before it");
+			return;
+		}
 		long firstColor = opened.texture(vkColor.vkImage());
 		long firstDepth = opened.texture(vkDepth.vkImage());
 		if (firstColor == 0L || firstDepth == 0L) {
@@ -518,17 +542,7 @@ public final class LodRenderer implements MainPass.Drawer {
 				BenchDriver.drawableWaitNs = MetalNative::takeDrawableWaitNs;
 			}
 			BenchDriver.frameIndexSink = MetalNative::setTimerFrame;
-			BenchDriver.queueGpuNsByFrame = () -> {
-				long[] times = new long[GPU_TIME_CAPACITY];
-				int[] buffers = new int[GPU_TIME_CAPACITY];
-				MetalNative.queueTimes(times, buffers);
-				for (int i = 0; i < times.length; i++) {
-					if (buffers[i] == 0) {
-						times[i] = -1L;
-					}
-				}
-				return times;
-			};
+			BenchDriver.queueGpuNsByFrame = () -> MetalNative.queueTimesByFrame(GPU_TIME_CAPACITY);
 			Olivine.LOG.info("Benchmark GPU timer: {}", this.timerReport);
 		}
 		int colorFormat = MetalNative.pixelFormat(firstColor);

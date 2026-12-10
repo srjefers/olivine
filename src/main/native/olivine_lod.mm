@@ -175,6 +175,14 @@ struct LodContext {
     std::atomic<int64_t> statCount{0};
     std::atomic<int64_t> statMaxNs{0};
     std::string error;
+
+    // What Metal said about the first pass that failed. The completion
+    // handler that wins failureClaimed writes the text, then sets failureReady.
+    std::atomic<bool> failureClaimed{false};
+    std::atomic<bool> failureReady{false};
+    std::string failure;
+    // Debug: the next pass is counted as failed, whatever the GPU did with it.
+    std::atomic<bool> failNext{false};
 };
 
 LodContext* contextOf(jlong handle) {
@@ -437,8 +445,18 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
         [encoder endEncoding];
 
         const int64_t serial = context->committed.fetch_add(1) + 1;
+        const bool countAsFailed = context->failNext.exchange(false);
         [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
-            if (finished.status == MTLCommandBufferStatusError) {
+            if (finished.status == MTLCommandBufferStatusError || countAsFailed) {
+                // Java reads the count every frame and turns the LOD off; the text is for the log.
+                if (!context->failureClaimed.exchange(true)) {
+                    NSError* error = finished.error;
+                    NSString* text = error != nil
+                        ? [NSString stringWithFormat:@"%@ (%@ %ld)", error.localizedDescription, error.domain, static_cast<long>(error.code)]
+                        : countAsFailed ? @"counted as failed by olivine.debug.failPass" : @"Metal gave no reason";
+                    context->failure = text.UTF8String;
+                    context->failureReady.store(true);
+                }
                 context->failed.fetch_add(1, std::memory_order_relaxed);
             }
             context->completed.fetch_add(1, std::memory_order_relaxed);
@@ -468,6 +486,29 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
 JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_completedSerial(JNIEnv*, jclass, jlong handle) {
     LodContext* context = contextOf(handle);
     return context == nullptr ? 0 : static_cast<jlong>(context->completedSerial.load());
+}
+
+// How many passes the GPU has finished with an error. Read every frame: one load, nothing else.
+JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_failedPasses(JNIEnv*, jclass, jlong handle) {
+    LodContext* context = contextOf(handle);
+    return context == nullptr ? 0 : static_cast<jlong>(context->failed.load(std::memory_order_relaxed));
+}
+
+// What Metal said about the first pass that failed, or null when none has or the text is not written yet.
+JNIEXPORT jstring JNICALL Java_io_github_srjefers_olivine_metal_LodNative_passFailure(JNIEnv* env, jclass, jlong handle) {
+    LodContext* context = contextOf(handle);
+    if (context == nullptr || !context->failureReady.load()) {
+        return nullptr;
+    }
+    return env->NewStringUTF(context->failure.c_str());
+}
+
+// Debug: the next pass drawn is counted as failed when the GPU has finished it.
+JNIEXPORT void JNICALL Java_io_github_srjefers_olivine_metal_LodNative_failNextPass(JNIEnv*, jclass, jlong handle) {
+    LodContext* context = contextOf(handle);
+    if (context != nullptr) {
+        context->failNext.store(true);
+    }
 }
 
 // Copies the recorded GPU times, one per frame index, into `out`.

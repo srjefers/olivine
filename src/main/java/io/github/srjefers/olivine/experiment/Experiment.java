@@ -152,7 +152,8 @@ public final class Experiment {
 		}
 		Olivine.LOG.info("Phase 0 experiment on: mode={} draws={}", MODE, DRAWS);
 		MainPass.setDrawer(Experiment::beforeMainPass);
-		LateScreenshots.setDrawsAhead(MODE == Mode.ROUTE1 && !Boolean.getBoolean("olivine.experiment.earlyScreenshots"));
+		boolean ahead = MODE == Mode.ROUTE1 && !Boolean.getBoolean("olivine.experiment.earlyScreenshots");
+		LateScreenshots.setDrawsAhead(() -> ahead);
 		BenchDriver.rendererInfo = Experiment::describe;
 		BenchDriver.metalBytes = () -> export == null ? -1L : MetalNative.deviceAllocatedBytes(export.mtlDevice);
 		BenchDriver.lodGpuNsByFrame = () -> {
@@ -168,15 +169,7 @@ public final class Experiment {
 			if (export == null || !QUEUE_TIMER) {
 				return null;
 			}
-			long[] times = new long[GPU_TIME_CAPACITY];
-			int[] buffers = new int[GPU_TIME_CAPACITY];
-			MetalNative.queueTimes(times, buffers);
-			for (int i = 0; i < times.length; i++) {
-				if (buffers[i] == 0) {
-					times[i] = -1L;
-				}
-			}
-			return times;
+			return MetalNative.queueTimesByFrame(GPU_TIME_CAPACITY);
 		};
 		if (MODE == Mode.ROUTE3 || MODE == Mode.PLANB) {
 			LevelRenderEvents.AFTER_OPAQUE_TERRAIN.register(Experiment::afterOpaqueTerrain);

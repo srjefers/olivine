@@ -29,6 +29,8 @@ public final class BenchConfig {
 	public static final String OUT = System.getProperty("olivine.bench.out", "bench/results/run.csv");
 	/** Extra camera poses, "name,x,y,z,yaw,pitch" separated by ';'. Empty means the fixed viewpoints. */
 	public static final String POSES = System.getProperty("olivine.bench.poses", "");
+	/** In SHOTS, play this scene of {@link Scenes} instead of standing at the fixed viewpoints. */
+	public static final String SCENE = System.getProperty("olivine.bench.scene", "");
 	/** In GENERATE, skip the route and only visit the poses. Used while choosing the route. */
 	public static final boolean SKIP_ROUTE = Boolean.getBoolean("olivine.bench.skipRoute");
 	/**

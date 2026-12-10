@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <time.h>
@@ -114,10 +115,20 @@ const char* formatName(MTLPixelFormat format) {
 // waits. This is a measuring tool for the development benchmark, switched on
 // by the benchmark, and not something the renderer relies on.
 
+// Command buffers of one frame whose start and end on the GPU are kept. The
+// game's frame has fewer; a frame with more has no busy time.
+const int32_t kSpansPerFrame = 8;
+
 struct QueueTimer {
     // Sum of the GPU time of the command buffers created during each recorded frame.
     std::unique_ptr<std::atomic<int64_t>[]> ns;
     std::unique_ptr<std::atomic<int32_t>[]> buffers;
+    // When the GPU started and finished each of those command buffers, in
+    // nanoseconds of host time: two numbers per buffer, kSpansPerFrame buffers
+    // per frame. Their spans can overlap, so the sum above can count the same
+    // moment twice; the busy time worked out from these does not. The memory
+    // comes zeroed from calloc and takes no room until a frame writes to it.
+    std::atomic<int64_t>* spans = nullptr;
     int32_t capacity = 0;
     // The frame being recorded, or -1.
     std::atomic<int32_t> frame{-1};
@@ -144,12 +155,55 @@ void timeCommandBuffer(id queue, id<MTLCommandBuffer> buffer) {
         return;
     }
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
-        const double seconds = finished.GPUEndTime - finished.GPUStartTime;
-        if (seconds > 0.0) {
-            timer->ns[frame].fetch_add(static_cast<int64_t>(seconds * 1e9), std::memory_order_relaxed);
+        const int64_t start = static_cast<int64_t>(finished.GPUStartTime * 1e9);
+        const int64_t end = static_cast<int64_t>(finished.GPUEndTime * 1e9);
+        if (end > start) {
+            timer->ns[frame].fetch_add(end - start, std::memory_order_relaxed);
         }
-        timer->buffers[frame].fetch_add(1, std::memory_order_relaxed);
+        const int32_t slot = timer->buffers[frame].fetch_add(1, std::memory_order_relaxed);
+        if (slot < kSpansPerFrame && end > start) {
+            std::atomic<int64_t>* span = timer->spans + (static_cast<size_t>(frame) * kSpansPerFrame + slot) * 2;
+            span[0].store(start, std::memory_order_relaxed);
+            span[1].store(end, std::memory_order_relaxed);
+        }
     }];
+}
+
+// The time during which at least one of a frame's command buffers was running
+// on the GPU, or -1 when the frame had more buffers than are kept.
+int64_t busyTime(const QueueTimer* timer, int32_t frame, int32_t finishedBuffers) {
+    if (finishedBuffers > kSpansPerFrame) {
+        return -1;
+    }
+    int64_t starts[kSpansPerFrame];
+    int64_t ends[kSpansPerFrame];
+    int32_t count = 0;
+    const std::atomic<int64_t>* spans = timer->spans + static_cast<size_t>(frame) * kSpansPerFrame * 2;
+    for (int32_t slot = 0; slot < finishedBuffers; slot++) {
+        const int64_t start = spans[slot * 2].load(std::memory_order_relaxed);
+        const int64_t end = spans[slot * 2 + 1].load(std::memory_order_relaxed);
+        if (end <= start) {
+            continue;
+        }
+        // Keep the spans in the order they started.
+        int32_t at = count++;
+        while (at > 0 && starts[at - 1] > start) {
+            starts[at] = starts[at - 1];
+            ends[at] = ends[at - 1];
+            at--;
+        }
+        starts[at] = start;
+        ends[at] = end;
+    }
+    int64_t busy = 0;
+    int64_t reached = INT64_MIN;
+    for (int32_t i = 0; i < count; i++) {
+        if (ends[i] > reached) {
+            busy += ends[i] - (starts[i] > reached ? starts[i] : reached);
+            reached = ends[i];
+        }
+    }
+    return busy;
 }
 
 bool wrapFactory(Class queueClass, SEL selector, bool takesDescriptor) {
@@ -251,6 +305,12 @@ JNIEXPORT jint JNICALL Java_io_github_srjefers_olivine_metal_MetalNative_startQu
             timer->ns[i].store(0, std::memory_order_relaxed);
             timer->buffers[i].store(0, std::memory_order_relaxed);
         }
+        timer->spans = static_cast<std::atomic<int64_t>*>(
+            calloc(static_cast<size_t>(capacity) * kSpansPerFrame * 2, sizeof(std::atomic<int64_t>)));
+        if (timer->spans == nullptr) {
+            delete timer;
+            return -1;
+        }
         timer->queue = (__bridge void*)queue;
         gTimer = timer;
         Class queueClass = object_getClass(queue);
@@ -270,22 +330,28 @@ JNIEXPORT void JNICALL Java_io_github_srjefers_olivine_metal_MetalNative_setTime
     }
 }
 
-// Benchmark only. Fills `nanoseconds` with the summed GPU time of each recorded
-// frame's command buffers and `buffers` with how many of them have finished.
-// Returns how many command buffers the timer has seen in all.
+// Benchmark only. For each recorded frame, fills `nanoseconds` with the summed
+// GPU time of its command buffers, `busy` with the time during which at least
+// one of them was running on the GPU, and `buffers` with how many of them have
+// finished. Returns how many command buffers the timer has seen in all.
 JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_MetalNative_queueTimes(
-    JNIEnv* env, jclass, jlongArray nanoseconds, jintArray buffers) {
+    JNIEnv* env, jclass, jlongArray nanoseconds, jlongArray busy, jintArray buffers) {
     QueueTimer* timer = gTimer;
     if (timer == nullptr) {
         return -1;
     }
     const jsize length = env->GetArrayLength(nanoseconds);
+    const jsize busyLength = env->GetArrayLength(busy);
     const jsize bufferLength = env->GetArrayLength(buffers);
     for (jsize i = 0; i < length && i < timer->capacity; i++) {
         const jlong value = timer->ns[i].load(std::memory_order_relaxed);
         env->SetLongArrayRegion(nanoseconds, i, 1, &value);
+        const jint count = timer->buffers[i].load(std::memory_order_relaxed);
+        if (i < busyLength) {
+            const jlong busyValue = busyTime(timer, i, count);
+            env->SetLongArrayRegion(busy, i, 1, &busyValue);
+        }
         if (i < bufferLength) {
-            const jint count = timer->buffers[i].load(std::memory_order_relaxed);
             env->SetIntArrayRegion(buffers, i, 1, &count);
         }
     }

@@ -83,9 +83,12 @@ final class FrameLog {
 	/**
 	 * Writes the samples as CSV. {@code lodGpuNs} gives the GPU time of the
 	 * LOD pass per frame index, or is null when nothing measured it;
-	 * {@code queueGpuNs} is the same for all the frame's command buffers.
+	 * {@code queueGpuNs} is the same for all the frame's command buffers,
+	 * added up, and {@code queueBusyNs} is the time during which at least one
+	 * of them was running.
 	 */
-	void write(Path file, Map<String, String> header, long[] lodGpuNs, long[] queueGpuNs, long diskBytes) throws IOException {
+	void write(Path file, Map<String, String> header, long[] lodGpuNs, long[] queueGpuNs, long[] queueBusyNs, long diskBytes)
+		throws IOException {
 		Files.createDirectories(file.getParent());
 		try (BufferedWriter w = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
 			for (Map.Entry<String, String> e : header.entrySet()) {
@@ -94,7 +97,7 @@ final class FrameLog {
 			}
 			w.write("# frames=" + this.count + " overflow=" + this.overflow);
 			w.newLine();
-			w.write("frame,t_ns,tick,frame_ns,lod_cpu_ns,lod_gpu_ns,footprint_bytes,metal_bytes,disk_bytes,focused,acquire_ns,submit_ns,present_ns,gpu_all_ns,queue_submit_ns,await_ns,render_cpu_ns,drawable_wait_ns,capture_ns");
+			w.write("frame,t_ns,tick,frame_ns,lod_cpu_ns,lod_gpu_ns,footprint_bytes,metal_bytes,disk_bytes,focused,acquire_ns,submit_ns,present_ns,gpu_all_ns,queue_submit_ns,await_ns,render_cpu_ns,drawable_wait_ns,capture_ns,gpu_busy_ns");
 			w.newLine();
 			StringBuilder sb = new StringBuilder(128);
 			for (int i = 0; i < this.count; i++) {
@@ -117,7 +120,8 @@ final class FrameLog {
 					.append(this.awaitNs[i]).append(',')
 					.append(this.renderCpuNs[i]).append(',')
 					.append(this.drawableWaitNs[i]).append(',')
-					.append(this.captureNs[i]);
+					.append(this.captureNs[i]).append(',')
+					.append(queueBusyNs != null && i < queueBusyNs.length ? queueBusyNs[i] : -1L);
 				w.write(sb.toString());
 				w.newLine();
 			}

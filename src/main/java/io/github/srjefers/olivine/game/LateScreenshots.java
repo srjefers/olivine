@@ -5,6 +5,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import io.github.srjefers.olivine.Olivine;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import net.minecraft.client.Minecraft;
 
 /**
@@ -16,21 +17,28 @@ import net.minecraft.client.Minecraft;
  * with only the LOD in it. Such a copy is put off until the frame is fully
  * recorded, where it reads the finished picture. A copy asked for after the
  * main pass, as the world icon is, already reads the right thing and is left
- * alone.
+ * alone. So is every copy while no pass of Olivine's can come ahead of the
+ * game: the game then takes its screenshots as it always does.
  *
  * <p>Render thread only.
  */
 public final class LateScreenshots {
 	private static final List<Runnable> pending = new ArrayList<>();
-	private static boolean drawsAhead;
+	private static BooleanSupplier drawsAhead = () -> false;
+	private static long putOffCount;
 	private static boolean mainPassStarted;
 	private static boolean running;
 
 	private LateScreenshots() { }
 
-	/** Says whether a renderer that draws ahead of the game's main pass is in use. */
-	public static void setDrawsAhead(boolean value) {
-		drawsAhead = value;
+	/** @param ahead asked at each screenshot: true while a pass of Olivine's may be drawn ahead of the game's main pass */
+	public static void setDrawsAhead(BooleanSupplier ahead) {
+		drawsAhead = ahead;
+	}
+
+	/** How many screenshots have been put off so far. */
+	public static long putOffCount() {
+		return putOffCount;
 	}
 
 	/** The game is about to create this frame's main pass. */
@@ -45,13 +53,14 @@ public final class LateScreenshots {
 	 * @return true when the copy was put off, so the game must not make it now
 	 */
 	public static boolean putOff(RenderTarget target, Runnable copy) {
-		if (!drawsAhead || running || mainPassStarted || !RenderSystem.isOnRenderThread()) {
+		if (running || mainPassStarted || !RenderSystem.isOnRenderThread() || !drawsAhead.getAsBoolean()) {
 			return false;
 		}
 		if (target != Minecraft.getInstance().gameRenderer.mainRenderTarget()) {
 			return false;
 		}
 		pending.add(copy);
+		putOffCount++;
 		return true;
 	}
 
