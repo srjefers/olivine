@@ -168,15 +168,7 @@ public final class Experiment {
 			if (export == null || !QUEUE_TIMER) {
 				return null;
 			}
-			long[] times = new long[GPU_TIME_CAPACITY];
-			int[] buffers = new int[GPU_TIME_CAPACITY];
-			MetalNative.queueTimes(times, buffers);
-			for (int i = 0; i < times.length; i++) {
-				if (buffers[i] == 0) {
-					times[i] = -1L;
-				}
-			}
-			return times;
+			return MetalNative.queueTimesByFrame(GPU_TIME_CAPACITY);
 		};
 		if (MODE == Mode.ROUTE3 || MODE == Mode.PLANB) {
 			LevelRenderEvents.AFTER_OPAQUE_TERRAIN.register(Experiment::afterOpaqueTerrain);

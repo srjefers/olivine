@@ -67,11 +67,35 @@ public final class MetalNative {
 	public static native void setTimerFrame(int frameIndex);
 
 	/**
-	 * Benchmark only. Fills the summed GPU time of each recorded frame's
-	 * command buffers and how many of them have finished. Returns how many
-	 * command buffers the timer has seen in all.
+	 * Benchmark only. For each recorded frame, fills the summed GPU time of
+	 * its command buffers, the time during which at least one of them was
+	 * running on the GPU, and how many of them have finished. The spans of a
+	 * frame's command buffers can overlap, so the sum can be larger than the
+	 * busy time. Returns how many command buffers the timer has seen in all.
 	 */
-	public static native long queueTimes(long[] nanoseconds, int[] buffers);
+	public static native long queueTimes(long[] nanoseconds, long[] busy, int[] buffers);
+
+	/**
+	 * Benchmark only. Three rows with one value per recorded frame: the summed
+	 * GPU time, the busy time, and the number of command buffers. A time is -1
+	 * where no command buffer of the frame has finished, and the busy time
+	 * also where the frame had more command buffers than the timer keeps.
+	 */
+	public static long[][] queueTimesByFrame(int frames) {
+		long[] summed = new long[frames];
+		long[] busy = new long[frames];
+		int[] buffers = new int[frames];
+		queueTimes(summed, busy, buffers);
+		long[] counts = new long[frames];
+		for (int i = 0; i < frames; i++) {
+			counts[i] = buffers[i];
+			if (buffers[i] == 0) {
+				summed[i] = -1L;
+				busy[i] = -1L;
+			}
+		}
+		return new long[][] {summed, busy, counts};
+	}
 
 	public static native String describeTexture(long texture);
 }

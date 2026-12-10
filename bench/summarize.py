@@ -50,6 +50,7 @@ def summarise(path):
     gpu = sorted(int(r["lod_gpu_ns"]) / 1e6 for r in rows if int(r["lod_gpu_ns"]) >= 0)
     metal = [int(r["metal_bytes"]) for r in rows if int(r["metal_bytes"]) >= 0]
     gpu_all = sorted(int(r["gpu_all_ns"]) / 1e6 for r in rows if int(r.get("gpu_all_ns", -1)) >= 0)
+    gpu_busy = sorted(int(r["gpu_busy_ns"]) / 1e6 for r in rows if int(r.get("gpu_busy_ns", -1)) >= 0)
     waits = {}
     for name in ("acquire", "submit", "present"):
         waits[name] = sorted(int(r.get(name + "_ns", 0)) / 1e6 for r in rows)
@@ -116,6 +117,10 @@ def summarise(path):
         "gpu_all_median": statistics.median(gpu_all) if gpu_all else float("nan"),
         "gpu_all_mean": statistics.fmean(gpu_all) if gpu_all else float("nan"),
         "gpu_all_p99": percentile(gpu_all, 0.99),
+        "gpu_busy_median": statistics.median(gpu_busy) if gpu_busy else float("nan"),
+        "gpu_busy_mean": statistics.fmean(gpu_busy) if gpu_busy else float("nan"),
+        "gpu_busy_p99": percentile(gpu_busy, 0.99),
+        "queue_buffers": header.get("queue_buffers", ""),
         "cpu_mean": statistics.fmean(cpu),
         "cpu_max": cpu[-1],
         "gpu_max": gpu[-1] if gpu else float("nan"),
@@ -185,14 +190,22 @@ def main(paths):
 
     print()
     print("Direct cost per frame (ms). lod_cpu: Olivine's code on the render thread. lod_gpu: Olivine's own Metal pass.")
-    print("gpu_all: every command buffer of the frame on the game's queue, the game's own included.")
-    print(f"{'variant':<14} {'lod_cpu':>8} {'mean':>8} {'p99':>8} {'lod_gpu':>8} {'mean':>8} {'p99':>8} {'gpu_all':>8} {'mean':>8} {'p99':>8} {'work_mean':>9}")
+    print("gpu_all: every command buffer of the frame on the game's queue, the game's own included, added up. Their")
+    print("spans on the GPU can overlap. gpu_busy: the time during which at least one of them was running.")
+    print(
+        f"{'variant':<14} {'lod_cpu':>8} {'mean':>8} {'p99':>8} {'lod_gpu':>8} {'mean':>8} {'p99':>8} "
+        f"{'gpu_all':>8} {'mean':>8} {'p99':>8} {'gpu_busy':>8} {'mean':>8} {'p99':>8} {'work_mean':>9}"
+    )
     for s in runs:
         print(
             f"{s['variant']:<14} {s['cpu_median']:>8.4f} {s['cpu_mean']:>8.4f} {s['cpu_p99']:>8.4f} "
             f"{s['gpu_median']:>8.4f} {s['gpu_mean']:>8.4f} {s['gpu_p99']:>8.4f} "
-            f"{s['gpu_all_median']:>8.4f} {s['gpu_all_mean']:>8.4f} {s['gpu_all_p99']:>8.4f} {s['work_mean']:>9.4f}"
+            f"{s['gpu_all_median']:>8.4f} {s['gpu_all_mean']:>8.4f} {s['gpu_all_p99']:>8.4f} "
+            f"{s['gpu_busy_median']:>8.4f} {s['gpu_busy_mean']:>8.4f} {s['gpu_busy_p99']:>8.4f} {s['work_mean']:>9.4f}"
         )
+    for s in runs:
+        if s["queue_buffers"]:
+            print(f"{s['path'].rsplit('/', 1)[-1]}: command buffers {s['queue_buffers']}")
 
     print()
     print("The LOD (ms). capture: copying chunks on the main thread. lod_cpu and lod_gpu as above, with their largest frame.")
@@ -253,6 +266,11 @@ MEASURES = [
     ("gpu_median", "lod_gpu", 4),
     ("gpu_all_median", "gpu_all", 4),
     ("gpu_all_mean", "gpua_mean", 4),
+    ("gpu_all_p99", "gpua_p99", 4),
+    ("gpu_busy_median", "gpu_busy", 4),
+    ("gpu_busy_mean", "gpub_mean", 4),
+    ("gpu_busy_p99", "gpub_p99", 4),
+    ("gpu_p99", "lgpu_p99", 4),
     ("ram_peak", "ram_MB", 0),
     ("metal_peak", "mtl_MB", 0),
 ]
@@ -279,7 +297,7 @@ def per_measure(by_variant):
 
     print()
     print("Lowest and highest run of the measures that carry the cost (ms):")
-    spread_keys = ["median", "rcpu_median", "rcpu_mean", "active_median", "cpu_median", "gpu_median", "gpu_all_median", "hitches"]
+    spread_keys = ["median", "rcpu_median", "rcpu_mean", "active_median", "cpu_median", "gpu_median", "gpu_all_median", "gpu_busy_median", "hitches"]
     print(f"{'variant':<14} " + " ".join(f"{dict((k, t) for k, t, _ in MEASURES)[key]:>17}" for key in spread_keys))
     for variant, group in by_variant.items():
         cells = []
@@ -293,7 +311,10 @@ def per_measure(by_variant):
             continue
         print()
         print(f"Difference from {reference}, middle values (ms):")
-        keys = ["median", "p99", "hitches", "rcpu_median", "rcpu_mean", "rcpu_p99", "active_median", "active_mean", "cpu_median", "gpu_all_median", "gpu_all_mean", "ram_peak", "metal_peak"]
+        keys = [
+            "median", "p99", "hitches", "rcpu_median", "rcpu_mean", "rcpu_p99", "active_median", "active_mean", "cpu_median",
+            "gpu_all_median", "gpu_all_mean", "gpu_busy_median", "gpu_busy_mean", "ram_peak", "metal_peak",
+        ]
         titles = dict((k, t) for k, t, _ in MEASURES)
         print(f"{'variant':<14} " + " ".join(f"{titles[key]:>9}" for key in keys))
         for variant in table:

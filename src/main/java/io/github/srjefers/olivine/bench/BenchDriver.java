@@ -61,8 +61,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	public static volatile LongSupplier metalBytes = () -> -1L;
 	/** Set by the renderer: GPU time of the LOD pass per recorded frame, or null. */
 	public static volatile Supplier<long[]> lodGpuNsByFrame = () -> null;
-	/** Set by the renderer: GPU time of all the command buffers of each recorded frame, or null. */
-	public static volatile Supplier<long[]> queueGpuNsByFrame = () -> null;
+	/**
+	 * Set by the renderer: for the command buffers of each recorded frame, their summed GPU time, the time during
+	 * which at least one of them was running, and how many there were, as MetalNative.queueTimesByFrame gives them; or null.
+	 */
+	public static volatile Supplier<long[][]> queueGpuNsByFrame = () -> null;
 	/** Set by the renderer: told the index of the recorded frame being drawn, or -1 when none is. */
 	public static volatile IntConsumer frameIndexSink = index -> { };
 	/**
@@ -530,9 +533,21 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		header.put("measured_ticks", Integer.toString(Route.MEASURED_TICKS));
 		header.put("prelap", BenchConfig.PRELAP ? "one lap at " + PRELAP_SPEED + "x" : "none");
 		header.putAll(rendererInfo.get());
+		long[][] queue = queueGpuNsByFrame.get();
+		if (queue != null) {
+			long most = 0L;
+			int unknown = 0;
+			for (int i = 0; i < this.log.count() && i < queue[0].length; i++) {
+				most = Math.max(most, queue[2][i]);
+				if (queue[0][i] >= 0L && queue[1][i] < 0L) {
+					unknown++;
+				}
+			}
+			header.put("queue_buffers", "most_per_frame=" + most + " frames_without_busy_time=" + unknown);
+		}
 		Path out = mc.gameDirectory.toPath().resolve(BenchConfig.OUT);
 		try {
-			this.log.write(out, header, lodGpuNsByFrame.get(), queueGpuNsByFrame.get(), 0L);
+			this.log.write(out, header, lodGpuNsByFrame.get(), queue == null ? null : queue[0], queue == null ? null : queue[1], 0L);
 			Olivine.LOG.info("BENCH DONE: {} frames written to {}", this.log.count(), out);
 		} catch (Exception e) {
 			Olivine.LOG.error("BENCH FAILED: could not write " + out, e);

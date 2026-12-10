@@ -518,17 +518,7 @@ public final class LodRenderer implements MainPass.Drawer {
 				BenchDriver.drawableWaitNs = MetalNative::takeDrawableWaitNs;
 			}
 			BenchDriver.frameIndexSink = MetalNative::setTimerFrame;
-			BenchDriver.queueGpuNsByFrame = () -> {
-				long[] times = new long[GPU_TIME_CAPACITY];
-				int[] buffers = new int[GPU_TIME_CAPACITY];
-				MetalNative.queueTimes(times, buffers);
-				for (int i = 0; i < times.length; i++) {
-					if (buffers[i] == 0) {
-						times[i] = -1L;
-					}
-				}
-				return times;
-			};
+			BenchDriver.queueGpuNsByFrame = () -> MetalNative.queueTimesByFrame(GPU_TIME_CAPACITY);
 			Olivine.LOG.info("Benchmark GPU timer: {}", this.timerReport);
 		}
 		int colorFormat = MetalNative.pixelFormat(firstColor);
