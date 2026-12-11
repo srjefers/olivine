@@ -198,3 +198,115 @@ The logs and raw files are in `run/bench/results/`. The 117 pictures are in `run
 - In the scene the variant's levels above 0 take 12,405 KB of heap, against 12,561 as built, and level 0 has 0.1% more spans. It was not flown.
 - **Decided.** You took the proposed rule for the trees, and said that the mod must not let the level distance go under 512: at 256 things far away change how they look. Both are built in session 3.
 
+
+## Session 3, 2026-12-11: what you decided, the walk and the far plane
+
+**Where it stands.** The three things you decided on 2026-12-11 are built: the level distance of 512 blocks, the level that follows the zoom, and the rule for trees. The walk now leaves what is out of view, and the far plane is raised. Each was seen in the game, in plays of a scene. Nothing was flown, and the trees were not photographed over the whole horizon. The tool summarised the conversation while the far plane was in hand, so the session finished that step and stopped, as rule 3 of the sessions says. The flights, the photographs and the pictures that risk 6 asks for are session 4 now, the VRAM cap is session 5, and the table in the plan is corrected.
+
+The work is seven commits on the branch `jefers/phase-2-levels`, after `461f77d`. Each builds. Nothing is pushed.
+
+| Commit | What |
+|---|---|
+| `808b106` | Step 7: the level distance is 512 blocks, and none is shorter |
+| `d4beedc` | Step 8: the level follows the zoom |
+| `93525bb` | Step 9: the rule for trees |
+| `e295ed7` | Step 10: the walk leaves what is out of view |
+| `72653ba` | Step 11: the far plane moves out to where the LOD ends |
+| `7b1e7d2` | The benchmark's height dump can cover a wider area |
+| `4f914c3` | `bench/diff_shots.py` counts the pixels that differ between two pictures |
+
+### What was built
+
+- **The level distance** is 512 blocks by default and at the least. `-Polivine.debug.levelDistance=N` stands in for the player's setting until phase 5, and a value under 512 is taken as 512.
+- **The zoom.** The level distance is multiplied by how much narrower the view is than a view of 70 degrees from top to bottom, and never by less than 1. 70 is the game's default field of view, the one at which you judged 512. The angle is read from the frame's own projection matrix, so the spyglass, a potion and a changed setting all count, and the level follows in the same frames in which the view narrows. Through the spyglass at a field of view of 70 the factor is 11.4, so level 0 reaches 5,862 blocks, which is all the LOD. A view wider than 70 changes nothing. The size of the window is not counted. `-Polivine.debug.zoom=off` turns it off.
+- **The rule for trees.**
+  - Level 0 marks a span in which only leaves stand and a span in which only logs stand, by the game's block tags `minecraft:leaves` and `minecraft:logs`. Such a span ends where the leaves or the logs end, in sight or not, so a crown is never one span with its trunk or with the ground.
+  - A coarser column is solid at a height where one of its four is solid with something that does not thin, or where at least two of its four are solid. Leaves thin at every level. A trunk does not thin on the way to level 1: it is kept by itself, and at level 1 it is marked like leaves, so from level 2 up it needs a second beside it.
+  - A coarser span is a tree's when every span it was made of is. It ends where a tree gives way to land, whatever the colours. A spruce trunk has the colour of the podzol under it, and without that cut the two would be one span of land and the trunk would never thin. This was found by reading the code before it ran.
+  - When a column has no room for another span, what is left becomes one span, and it is a tree's only if all of it is.
+  - The switches for the rules that session 2 compared are gone (`mergeAtLeast`, `thinTrees`). One is left: `-Polivine.debug.solidTrees=true` keeps trees solid like the land, which is the rule as session 1 built it.
+- **The walk.** Each section keeps the lowest and the highest height of any mesh that it or a section under it has had. On its way down the tree, the renderer leaves a section and everything under it when that box is out of view. Before, it went into every section within reach and tested each one it chose. Whether a section is split is now worked out once a frame from where the camera is, not from where it looks, and kept for the frame. A section in view asks it of the section beside it, in view or not, to know whether to draw its seam wall. The walk counts four things for the log and for the benchmark's file: the sections it looked at, those it left, the sections held back coarser than their distance asks because a mesh under them is late, and the borders with finer land that are looked at from the coarser side. `-Polivine.debug.walkAll=true` makes the walk go everywhere, to compare.
+- **The far plane.** While the LOD is drawn, the game's far plane is at the LOD distance plus 512 blocks. Otherwise it is where the game puts it. One mixin, `CameraMixin`, wraps the one call of `Math.max` in `Camera.update` that chooses the far plane, so the projection and the game's own cull frustum follow. The mixin is in the list that `game/Hooks` checks before any is applied. The LOD ends on a circle across the ground at the LOD distance, cut pixel by pixel like its inner edge, so its end does not turn with the camera as a plane would. The LOD distance is 4,096 blocks; `-Polivine.debug.lodDistance=N` stands in for the player's setting, and 0 leaves the far plane alone and ends the LOD at it.
+- **For looking at it.** A scene, `bench/bench.sh scene zoom lod`, puts a spyglass in the player's hand and takes three pictures: two through it and one without. A stop of a scene can hold the use key. `bench/diff_shots.py` counts the pixels that differ between two pictures. The height dump takes `-Polivine.bench.heightmapReach` and `-Polivine.bench.heightmapStep`.
+
+### What was checked, and what each check showed
+
+Every play was on mains power with the screen unlocked. In each one the log says the LOD started and all the pictures were taken; no worker failed and Olivine did not go inactive.
+
+- **The build**, `./gradlew build --offline`: passes at each commit.
+- **The zoom, in the game.** Two plays of the scene `zoom` with the tint: `20261211-145458-lod-zoom-tint` and `20261211-145623-lod-zoomoff-tint`. With the zoom followed, the land seen through the spyglass has no tint and shows single blocks and trunks one block wide: all of it is level 0. With the zoom off, the land beyond 512 blocks has the tint of level 1 and stands in columns two blocks wide. The game stood at 120.0 frames per second at every stop of both. What the spyglass costs was not measured: the plays were not run with the LOD's state in the log, so the quads drawn through it are not known.
+- **The rule for trees, by the program outside the repository.** `run/check/LevelCheck.java` was changed for the rule. Two of three of its random chunks now have spans marked as leaves and as trunks. At every level and every height it checks that a column is solid exactly where the rule says, unless the column met the cap. It checks that a span is marked as a tree's only where everything under it is one, and that it is not kept as land where there is only tree and the column had room to end a span. It checks that land of level 0 is solid, and not marked, at every level above it, in chunks where no column met the cap; that a trunk of level 0 is solid at level 1; and that no trunk's mark is found above level 0. The meshes are compared unit face by unit face as before, seam walls included. Seeds 11, 12 and 13, 100 rounds each: 26.7 million columns, 250,873 of them at the cap, 21.4 million unit faces, 40.0 million heights thinned away and 58.4 million kept as trees, with nothing wrong. Broken on purpose in a scratch copy, three ways, it fails each time and names the level and the height: leaves solid with one of four, leaves that need three, and no cut where a tree gives way to land.
+- **The first run of that program proved less than it seemed.** The change to the program failed without stopping the command, so the old program ran against the new code, and passed. That showed only that land with no marks still follows the rule as built. The figures above are from the changed program.
+- **What the program does not cover.** The marks of level 0: which blocks count as leaves and logs, and where their spans end (`BlockTable`, `ColumnBuilder`). Those were only seen in the game. And the renderer, as before.
+- **The rule in the game.** Two plays of the scene `levels`, with level 1 and with level 2 forced on all land beyond what the game has loaded: `20261211-150444-lod-trees-l1` and `20261211-150556-lod-trees-l2`. In the picture `low` of each, looked at half size, the far wood keeps its clearings and its trees stand apart. Full-size crops were not looked at, and nobody looked for trunks.
+- **Pixels that differ from level 0 alone**, counted with `bench/diff_shots.py` against session 2's pictures `lod-ld4096`, in the views along, from above and low:
+
+| | Level 1 forced | Level 2 forced |
+|---|---|---|
+| As built, session 2's pictures `lod-k1-l1` and `lod-k1-l2` | 147,397, 262,931 and 59,918 | 202,788, 336,748 and 78,165 |
+| Only leaves need two, session 2's `lod-kl-l2` | | 198,330, 326,113 and 77,568 |
+| The rule for trees | 133,254, 234,037 and 51,101 | 193,159, 315,135 and 72,773 |
+
+- The rule for trees is nearer to level 0 alone than the rule as built: by 10 to 15% with level 1 forced and by 5 to 7% with level 2 forced. Each picture comes from a play of its own, so clouds and water are in the counts.
+- **These counts do not compare with session 2's table.** For the same two pictures, the rule as built with level 1 forced against level 0 alone, session 2 wrote 20,812, 33,779 and 9,068. It counted with a script that was not kept, and how it counted is not known. `bench/diff_shots.py` is in the repository so that a count can be made again.
+- **What the scene's log gave for the rule**, at the last stop with 2,738 chunks. Level 0 has 0.3% more spans than as built, 3,065,151, still 4.37 per column. The levels above 0 take 12,559 KB of heap, against 12,561. Quads held:
+
+| | Level 0 | Level 1 | Level 2 | Level 3 | Level 4 |
+|---|---|---|---|---|---|
+| As built, `20261211-101014-lod-k1-l1` | 1,754,256 | 812,755 | 220,186 | 40,547 | 9,532 |
+| The rule for trees | 1,754,347 | 765,931 | 203,889 | 52,079 | 12,732 |
+
+- Levels 1 and 2 hold 6 and 7% fewer quads, and levels 3 and 4 hold 28 and 34% more: a wood that keeps its clearings has more faces than one closed into a block. In all it is 1.7% fewer.
+- **The walk, in the game.** One play with level 1 forced after the change, `20261211-150953-lod-cull-l1`, against the play before it, `lod-trees-l1`: 64, 81 and 731 of 4,096,000 pixels differ. No two plays of the same code were compared, so how much two plays differ by themselves is not known; the pictures looked the same. At the last stop the walk looked at 113 of the 293 sections held and left 10 with everything under them. What that saves on the render thread was not measured, and no play was made with `walkAll`. The benchmark's world is small for it: the walk matters with land out to the LOD's end, and through the spyglass.
+- **The far plane, in the game.** Two plays of the scene `levels`: `20261211-151433-lod-far`, as built, and `20261211-151604-lod-far0`, with `lodDistance=0`. The first log lists `CameraMixin` among the hooks applied and gives the LOD's reach as 4,096 blocks; the second gives 1,024, the game's own far plane. The game stood at 119.9 to 120.0 frames per second at the three stops photographed in both. Between the two, 2,593, 13,235 and 735 pixels differ. In the picture from above, the far corner of the land, which the game's far plane cuts off, is whole with the plane raised. At the last stop the first play draws 86 sections and 495,557 quads, two of the sections at level 2, and the second 82 and 480,819.
+
+### Holes at the borders, with the rule for trees
+
+Session 1's seam walls rest on one fact: a coarser column covers at least what the finer ones under it do. For trees that is no longer so. What follows is reasoned from the code. It is not measured, and no picture was searched for gaps.
+
+- A border between two levels is always a section that is drawn beside a section of its own level that is split. If the camera stood on the drawn section's side of the line between them, the drawn section's nearest point would be nearer than the split one's, and it would be split too. So while every mesh that is asked for is there, each border is looked at from the finer side.
+- From the finer side nothing is open, whatever the rule. The coarser section shows its whole outer wall, ordinary faces and seam wall together, and the faces of the finer land on that border look away from the camera.
+- From the coarser side a gap can show. The finer land does not draw the part of its border wall that the finer columns across the border would cover. Those columns are not drawn; the coarser ones are, and where they have thinned a tree away, the wall that is missing shows as a gap one finer column wide and as tall as the leaves.
+- A border is seen from the coarser side only while a mesh is late: a section is held back because a mesh under it has not come, or a section shows what is under it because its own mesh has not come.
+- The walk counts both since step 10. At the last stop of every play, standing still, it counted no section held back and no border seen from the coarser side. In a flight, with land arriving all the time, the counts were not read. That is session 4's.
+
+### Read in the 26.4-rc-1 jar
+
+With `javap -c`, for the far plane and the zoom.
+
+- `Camera.update(DeltaTracker)` takes as far plane the larger of `getEffectiveRenderDistance()` × 16 × 4 and the cloud range × 16. It is the only call of `Math.max(float, float)` in the method. It then calls `calculateFov`, `setupPerspective(0.05, far, fov, width, height)` and `prepareCullFrustum()`, which uses the far plane too.
+- `Camera.extractRenderState` copies the far plane and the projection into `CameraRenderState`.
+- Besides the camera, two places read the far plane. `LevelRenderer.prepareTranslucents` hands it to `WorldBorderRenderer.prepare`, where it is half the height of the border's wall and the extent of its texture. `GameRenderer.render3dHud` uses it as the far plane of the hand's projection. Clouds use the cloud range, and the fog does not read it.
+- `Projection.getMatrix` builds the matrix with near and far swapped, so its `m11` is 1 / tan(half the angle from top to bottom). That is what the zoom reads.
+- `Camera.calculateFov` multiplies the player's field of view by a modifier that moves half the way to its target each tick and stays between 0.1 and 1.5. The spyglass's target is 0.1 (`AbstractClientPlayer.getFieldOfViewModifier`).
+
+### Decided by the session, assumed until you say otherwise
+
+1. **The zoom is measured against a view of 70 degrees**, not against the player's own field of view. A player who sets 30 gets level 0 out to 1,338 blocks. One who sets 110 gets 512, as with 70. The size of the window is not counted.
+2. **The LOD reaches 4,096 blocks**, and the far plane is 512 blocks beyond it.
+3. **The LOD ends in a hard edge on a circle.** DESIGN.md has it dither out into the sky; that is phase 4's.
+4. **Leaves and logs are told by the block alone.** What is built of leaves or of logs follows the rule for trees. A hedge or a wall of logs one block thick stays, since two of every four columns along it have it. A bush of leaves one block wide is gone from level 1 up, which begins 512 blocks away, and a single post of logs from level 2 up, which begins 1,024 blocks away.
+
+### Not done
+
+- No flight. So nothing is known of what the level distance of 512, the zoom, the rule for trees, the walk or the far plane cost in the benchmark.
+- The trees were not photographed over the whole horizon, and levels 3 and 4 have not been seen in the game at this level distance.
+- The pictures that risk 6 of DESIGN.md asks for: the fixed viewpoints in both transparency modes and the world border, with the far plane raised. The hand was not looked at either. No play was made in the Nether or with Improved Fog off, where by the code the far plane stays the game's own.
+- The counts of sections held back and of borders seen from the coarser side were not read in a flight.
+
+### Also seen
+
+- **No play of the benchmark has land beyond about 1,470 blocks from the camera.** The LOD holds what the client has loaded in the play: the route's circle and the render distance around it. So no picture shows land between 1,470 and 4,096 blocks. Until phase 3 keeps land from one play to the next, a play can load far land only along a strip that it travels first; the whole horizon cannot be filled.
+- **Where there is land to travel.** A height dump out to 6,400 blocks each way from the origin, one point every 64 blocks, is in `run/bench/heightmap-wide.csv`. It asks the world generator and generates no chunk; the archived world is still 132 MB. Counting from 640 to 4,736 blocks from the origin: due east, towards +x, 80% of the points are land and no stretch of sea is longer than 320 blocks. Towards the west and a little north, 195 degrees round from east through south, it is 83% and 192 blocks. Due north is sea for 77% of the way. The command: `bench/bench.sh shots lod-scan -Polivine.bench.heightmap=bench/heightmap-wide.csv -Polivine.bench.heightmapReach=6400 -Polivine.bench.heightmapStep=64 "-Polivine.bench.poses=here,640,160,0,90,10"`.
+- **Level 4 is never drawn by default.** With a level distance of 512 it begins 4,096 blocks away, which is where the LOD ends. It is still built and meshed for all captured land.
+- **Through the spyglass the walk goes deep.** With the level distance at 5,862 blocks every section in view is split down to level 0.
+
+### Runs and pictures
+
+- The zoom: `20261211-145458-lod-zoom-tint` and `20261211-145623-lod-zoomoff-tint`.
+- The rule for trees: `20261211-150444-lod-trees-l1` and `20261211-150556-lod-trees-l2`.
+- The walk: `20261211-150953-lod-cull-l1`.
+- The far plane: `20261211-151433-lod-far` and `20261211-151604-lod-far0`.
+- The height dump: `20261211-151314-lod-scan`.
+
+The logs are in `run/bench/results/`, and the 21 pictures in `run/screenshots/phase-2/session-3/` under the same names. Git ignores `run/`, so all of these exist only on the dev Mac.
