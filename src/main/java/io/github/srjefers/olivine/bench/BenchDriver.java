@@ -653,8 +653,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			ChunkGenerator generator = level.getChunkSource().getGenerator();
 			RandomState random = level.getChunkSource().randomState();
 			StringBuilder sb = new StringBuilder("x,z,floor,surface\n");
-			for (int z = -1024; z <= 1024; z += 16) {
-				for (int x = -1024; x <= 1024; x += 16) {
+			// 1,024 blocks each way from the origin, every 16, unless told otherwise.
+			int reach = Integer.getInteger("olivine.bench.heightmapReach", 1024);
+			int step = Integer.getInteger("olivine.bench.heightmapStep", 16);
+			for (int z = -reach; z <= reach; z += step) {
+				for (int x = -reach; x <= reach; x += step) {
 					int floor = generator.getFirstFreeHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, random);
 					int surface = generator.getFirstFreeHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, level, random);
 					sb.append(x).append(',').append(z).append(',').append(floor).append(',').append(surface).append('\n');
