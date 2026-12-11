@@ -22,7 +22,7 @@ A session is one conversation with the AI coding tool, from an empty context to 
 | Work | Sessions | What each session does |
 |---|---|---|
 | Fixes before phase 2 | 2 | A: the cave rule, and the frame's GPU time. B: a failed pass, the mixins and the MoltenVK setting |
-| 2. Levels (M) | 4 | 1: the level pyramid and the selection by distance, drawn without holes between levels. 2: the levels measured: flights against phase 1, how far level 0 can reach without costing frames, how four columns become one without losing the land's shape, and the fixed viewpoints. 3: the level distance and the rule you choose, built and checked, then culling and the far plane, and the level distances flown again with the far plane raised. 4: the VRAM cap, the 30-minute loop, and the GPU limit carried over from phase 1 |
+| 2. Levels (M) | 4 | 1: the level pyramid and the selection by distance, drawn without holes between levels. 2: the levels measured: flights against phase 1, how far level 0 can reach without costing frames, how four columns become one without losing the land's shape, and the fixed viewpoints. 3: the level distance as decided and a level that follows the zoom, then culling and the far plane; with the far plane raised, the level distances flown again and the two rules photographed over the whole horizon. 4: the VRAM cap, the 30-minute loop, and the GPU limit carried over from phase 1 |
 | 3. Persistence (M) | 3 | 1: region files and the I/O thread, until the horizon is back after a restart. 2: the RAM and disk caps, and the loop. 3: world and dimension change |
 | 4. Looks (L) | 4 | 1: block textures. 2: tint and light. 3: fog and sky. 4: water, the terrain-to-LOD band and the chunk fade |
 | 5. Living world (M) | 3 | 1: block changes. 2: resource reload, resize, failures and inactive mode. 3: settings, other mods, and the scripted pass over every case |
@@ -77,7 +77,7 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 
 **Phase 2, session 1 is done as far as building goes** (2026-12-10). Each chunk carries its columns at five levels, the renderer picks a level by distance, and a seam wall closes the border where a section is drawn beside finer land. It was seen in the game and not measured in a flight. What it built and checked is in [results/phase-2.md](results/phase-2.md).
 
-**Phase 2, session 2 is done** (2026-12-11). The levels are measured: no level distance costs a frame on the dev Mac, the pass's GPU time follows the quads drawn and is over its gate at every distance, and five rules for making one column of four were compared in pictures and flights. The level distance and the rule are put to you. What it measured is in [results/phase-2.md](results/phase-2.md).
+**Phase 2, session 2 is done** (2026-12-11). The levels are measured: no level distance costs a frame on the dev Mac, the pass's GPU time follows the quads drawn and is over its gate at every distance, and five rules for making one column of four were compared in pictures and flights. You decided the level distance the same day (row 16 of the open decisions); the rule is chosen after session 3's pictures. What it measured is in [results/phase-2.md](results/phase-2.md).
 
 ## Fixes before phase 2
 
@@ -127,3 +127,6 @@ The plan follows the recommended option until you say otherwise.
 | 13 | Game version | | **Decided 2026-12-04:** 26.4.x until 1.0. Newer versions are ported after it |
 | 14 | Caves and floating land | | **Decided 2026-12-09:** dark empty space is filled only when solid blocks close it above and below within a limit, so floating land is drawn floating. Built in the fixes before phase 2, with the limit at 64 blocks (decided 2026-12-10) |
 | 15 | Automated tests | | **Decided 2026-12-09:** none for now. Changes are checked in the game and with the benchmark |
+| 16 | The level distance: how far land is drawn block by block | | **Decided 2026-12-11:** 512 blocks by default and at the least. The player can raise it in the settings, up to all land at level 0, so that faster Macs use what they have. Built in phase 2, session 3; the setting comes with the others in phase 5, session 3 |
+| 17 | Zoom | | **Decided 2026-12-11:** land seen through the spyglass shows its natural shape at once, so the level follows the zoom as well as the distance. Built in phase 2, session 3 |
+| 18 | How four columns become one | As built: solid where any of the four is. Or the same, but trees need two of the four. Three other rules were compared and set aside | As built, until session 3 photographs both over the whole horizon at the game's size |
