@@ -36,10 +36,19 @@ import java.util.Arrays;
  * From 2 up, land can be lower and thinner than the land it stands for.
  * With 0, one of the four stands for all of them and the other three are
  * not looked at: the one at the lowest x and z.
+ *
+ * <p>Debug: with {@code -Dolivine.debug.thinTrees=true} the rule as built
+ * holds for everything but trees. Where only leaves and logs stand, the
+ * column is solid when at least two of its four are, so a wood keeps its
+ * gaps and a lone tree is not as wide as the column. Level 0 marks the
+ * spans that are trees only, and a coarser span keeps the mark when every
+ * span it was made of had it.
  */
 public final class LevelBuilder {
 	/** A coarser column is solid where at least this many of its four are. 1 is the rule as built; 0 keeps one of the four as it is. */
 	public static final int AT_LEAST = Math.max(0, Math.min(4, Integer.getInteger("olivine.debug.mergeAtLeast", 1)));
+	/** Debug: trees are solid only where at least two of the four have them. */
+	public static final boolean THIN_TREES = Boolean.getBoolean("olivine.debug.thinTrees");
 	/** Heights at which the spans of four columns start or end, at most. */
 	private static final int MAX_HEIGHTS = 4 * ChunkColumns.MAX_SPANS * 2;
 
@@ -51,6 +60,8 @@ public final class LevelBuilder {
 	private final int[] at = new int[4];
 	private final long[] column = new long[ChunkColumns.MAX_SPANS];
 	private long[] out = new long[1024];
+	/** The spans the merge in hand reads. */
+	private long[] from;
 
 	// The vote in hand.
 	private final int[] voteColor = new int[4];
@@ -105,6 +116,7 @@ public final class LevelBuilder {
 	 * @param wide how many blocks wide the new column is
 	 */
 	private int merge(short[] start, long[] spans, int c0, int c1, int c2, int c3, int[] colors, int wide) {
+		this.from = spans;
 		this.first[0] = start[c0];
 		this.end[0] = start[c0 + 1];
 		this.first[1] = start[c1];
@@ -201,8 +213,10 @@ public final class LevelBuilder {
 			int spanTop = heights[s];
 			int shownColor = this.stretchColor[s];
 			int shownState = this.stretchState[s];
+			boolean tree = THIN_TREES && this.treesOnly(s, s + 1);
 			for (int i = s + 1; i <= last; ) {
 				if (this.stretchColor[i] == shownColor) {
+					tree = tree && this.treesOnly(i, i + 1);
 					i++;
 					continue;
 				}
@@ -211,14 +225,17 @@ public final class LevelBuilder {
 					next++;
 				}
 				if (heights[i] - heights[next] >= wide && count < ChunkColumns.MAX_SPANS - 1) {
-					this.column[count++] = Spans.pack(heights[i], spanTop, shownState, light);
+					this.column[count++] = Spans.pack(heights[i], spanTop, shownState, light, tree);
 					spanTop = heights[i];
 					shownColor = this.stretchColor[i];
 					shownState = this.stretchState[i];
+					tree = THIN_TREES && this.treesOnly(i, next);
+				} else {
+					tree = tree && this.treesOnly(i, next);
 				}
 				i = next;
 			}
-			this.column[count++] = Spans.pack(heights[last + 1], spanTop, shownState, light);
+			this.column[count++] = Spans.pack(heights[last + 1], spanTop, shownState, light, tree);
 			if (count == ChunkColumns.MAX_SPANS) {
 				return count;
 			}
@@ -241,8 +258,32 @@ public final class LevelBuilder {
 		return n + 1;
 	}
 
+	/** True when every span that covers the stretches from one to another, the last left out, is of trees only. */
+	private boolean treesOnly(int from, int to) {
+		for (int i = from * 4; i < to * 4; i++) {
+			if (this.cover[i] >= 0 && !Spans.tree(this.from[this.cover[i]])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	private boolean covered(int stretch) {
 		int i = stretch * 4;
+		if (THIN_TREES) {
+			// Anything but a tree is enough by itself; trees need two of the four.
+			int trees = 0;
+			for (int k = 0; k < 4; k++) {
+				int span = this.cover[i + k];
+				if (span >= 0) {
+					if (!Spans.tree(this.from[span])) {
+						return true;
+					}
+					trees++;
+				}
+			}
+			return trees >= 2;
+		}
 		if (AT_LEAST <= 1) {
 			return (this.cover[i] & this.cover[i + 1] & this.cover[i + 2] & this.cover[i + 3]) >= 0;
 		}

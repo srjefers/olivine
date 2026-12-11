@@ -1,6 +1,8 @@
 package io.github.srjefers.olivine.game;
 
+import io.github.srjefers.olivine.lod.LevelBuilder;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -31,12 +33,15 @@ public final class BlockTable {
 	public final byte[] kind;
 	/** Red in the lowest byte, then green, then blue: the byte order of the render target. */
 	public final int[] color;
+	/** True for leaves and logs. Filled only for the debug rule that lets trees thin out with distance; all false otherwise. */
+	public final boolean[] tree;
 	public final int solidStates;
 
 	private BlockTable() {
 		int size = Block.BLOCK_STATE_REGISTRY.size();
 		this.kind = new byte[size];
 		this.color = new int[size];
+		this.tree = new boolean[size];
 		int solid = 0;
 		for (BlockState state : Block.BLOCK_STATE_REGISTRY) {
 			int id = Block.BLOCK_STATE_REGISTRY.getId(state);
@@ -53,6 +58,7 @@ public final class BlockTable {
 			// The game marks it as deprecated but still uses it; a rule of our own can replace it with the textures.
 			if (state.isSolid() || !state.getFluidState().isEmpty()) {
 				this.kind[id] = SOLID;
+				this.tree[id] = LevelBuilder.THIN_TREES && (state.is(BlockTags.LEAVES) || state.is(BlockTags.LOGS));
 				solid++;
 			} else if (state.getBlock() == Blocks.SNOW) {
 				this.kind[id] = COVER;

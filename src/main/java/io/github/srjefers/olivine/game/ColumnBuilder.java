@@ -88,7 +88,7 @@ public final class ColumnBuilder {
 		for (int z = 0; z < 16; z++) {
 			for (int x = 0; x < 16; x++) {
 				start[z * 16 + x] = (short) total;
-				int count = this.walk(x, z, table.color);
+				int count = this.walk(x, z, table.color, table.tree);
 				if (this.out.length < total + count) {
 					this.out = Arrays.copyOf(this.out, Math.max(this.out.length * 2, total + count));
 				}
@@ -187,7 +187,7 @@ public final class ColumnBuilder {
 	}
 
 	/** Builds the spans of one column into {@link #column} and returns how many there are. */
-	private int walk(int x, int z, int[] colors) {
+	private int walk(int x, int z, int[] colors, boolean[] tree) {
 		int count = 0;
 		boolean inRun = false;
 		int top = 0;
@@ -195,6 +195,8 @@ public final class ColumnBuilder {
 		int shown = -1;
 		int light = 0;
 		int cover = -1;
+		// True while the span in hand is made of tree blocks only. The table marks none unless the debug rule is on.
+		boolean spanTree = false;
 		for (int y = this.height - 1; y >= 0; y--) {
 			int cell = this.cells[(y * 16 + z) * 16 + x];
 			if (cell >= 0 || cell == FILLED) {
@@ -203,22 +205,31 @@ public final class ColumnBuilder {
 					top = y + 1;
 					light = this.lightAt(x, y + 1, z);
 					shown = cell >= 0 ? (cover >= 0 ? cover : cell) : -1;
+					spanTree = cell >= 0 && tree[cell];
 				} else if (cell >= 0) {
 					if (shown < 0) {
 						shown = cell;
-					} else if (cell != shown && colors[cell] != colors[shown] && count < ChunkColumns.MAX_SPANS - 1
+					} else if (spanTree && !tree[cell] || cell != shown && colors[cell] != colors[shown] && count < ChunkColumns.MAX_SPANS - 1
 						&& this.sideIsOpen(x, y, z)) {
-						this.column[count++] = Spans.pack(y + 1, top, shown, light);
-						top = y + 1;
-						shown = cell;
+						// A span of a tree also ends where the tree does, in sight or not: what is under it must not thin out with it.
+						if (count < ChunkColumns.MAX_SPANS - 1) {
+							this.column[count++] = Spans.pack(y + 1, top, shown, light, spanTree);
+							top = y + 1;
+							shown = cell;
+							spanTree = tree[cell];
+						} else {
+							spanTree = false;
+						}
 					}
+				} else {
+					spanTree = false;
 				}
 				cover = -1;
 			} else {
 				if (inRun) {
 					inRun = false;
 					if (shown >= 0) {
-						this.column[count++] = Spans.pack(y + 1, top, shown, light);
+						this.column[count++] = Spans.pack(y + 1, top, shown, light, spanTree);
 						if (count == ChunkColumns.MAX_SPANS) {
 							return count;
 						}
@@ -228,7 +239,7 @@ public final class ColumnBuilder {
 			}
 		}
 		if (inRun && shown >= 0) {
-			this.column[count++] = Spans.pack(0, top, shown, light);
+			this.column[count++] = Spans.pack(0, top, shown, light, spanTree);
 		}
 		return count;
 	}
