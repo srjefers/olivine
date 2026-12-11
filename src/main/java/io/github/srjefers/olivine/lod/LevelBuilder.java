@@ -42,13 +42,17 @@ import java.util.Arrays;
  * column is solid when at least two of its four are, so a wood keeps its
  * gaps and a lone tree is not as wide as the column. Level 0 marks the
  * spans that are trees only, and a coarser span keeps the mark when every
- * span it was made of had it.
+ * span it was made of had it. With {@code leaves} in place of {@code true},
+ * only leaves thin out: a trunk stays under the rule as built, so a far
+ * tree keeps it.
  */
 public final class LevelBuilder {
 	/** A coarser column is solid where at least this many of its four are. 1 is the rule as built; 0 keeps one of the four as it is. */
 	public static final int AT_LEAST = Math.max(0, Math.min(4, Integer.getInteger("olivine.debug.mergeAtLeast", 1)));
+	/** Debug: with {@code olivine.debug.thinTrees=leaves} only leaves thin out, and trunks stay under the rule as built. */
+	public static final boolean THIN_LEAVES_ONLY = "leaves".equals(System.getProperty("olivine.debug.thinTrees"));
 	/** Debug: trees are solid only where at least two of the four have them. */
-	public static final boolean THIN_TREES = Boolean.getBoolean("olivine.debug.thinTrees");
+	public static final boolean THIN_TREES = THIN_LEAVES_ONLY || Boolean.getBoolean("olivine.debug.thinTrees");
 	/** Heights at which the spans of four columns start or end, at most. */
 	private static final int MAX_HEIGHTS = 4 * ChunkColumns.MAX_SPANS * 2;
 
