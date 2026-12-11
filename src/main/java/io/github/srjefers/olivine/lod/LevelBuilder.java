@@ -7,14 +7,24 @@ import java.util.Arrays;
  * share a corner become one column of the level above, again and again. One
  * builder per worker thread, because it keeps its working arrays.
  *
- * <p>A column of a coarser level is solid at every height where one of its
- * four is. So land never gets lower or thinner with distance, a peak is
- * never lost, and what floats goes on floating.
+ * <p>Land, and anything built, is solid in a coarser column at every height
+ * where one of its four is. So land never gets lower or thinner with
+ * distance, a peak is never lost, and what floats goes on floating.
  *
- * <p>Which block it shows is a vote by colour, since blocks of one colour
- * look the same here. The top of a run shows the colour that most of the
- * four have on top of theirs in that run; when they are level, the one that
- * reaches highest wins.
+ * <p>Trees have a rule of their own, or a far wood would close into one
+ * mass and every tree would be as wide as the column. Leaves are solid only
+ * where at least two of the four have them, so a wood keeps its gaps. A
+ * trunk is kept by itself in level 1, two blocks wide, and from level 2 up
+ * it thins like the leaves: there a real trunk is about a pixel wide. Level
+ * 0 marks the spans in which only leaves stand and those in which only logs
+ * do. A coarser span is marked as a tree's, and thins in the level above,
+ * when every span it was made of was a tree's. Anything else in it, a block
+ * of earth or a plank, and it is land. Open decision 18 of docs/PLAN.md.
+ *
+ * <p>Which block a column shows is a vote by colour, since blocks of one
+ * colour look the same here. The top of a run shows the colour that most of
+ * the four have on top of theirs in that run; when they are level, the one
+ * that reaches highest wins.
  *
  * <p>Under the top, a span is sure of its colour only where it begins. Level
  * 0 cuts a span where the colour changes in sight and lets it run on through
@@ -31,28 +41,13 @@ import java.util.Arrays;
  * chunk's edge, which level 0 cuts at every change of colour, would give
  * every coarser column its sixteen spans.
  *
- * <p>Debug: with {@code -Dolivine.debug.mergeAtLeast=n} a column is solid
- * only where at least n of its four are, to compare that rule with this one.
- * From 2 up, land can be lower and thinner than the land it stands for.
- * With 0, one of the four stands for all of them and the other three are
- * not looked at: the one at the lowest x and z.
- *
- * <p>Debug: with {@code -Dolivine.debug.thinTrees=true} the rule as built
- * holds for everything but trees. Where only leaves and logs stand, the
- * column is solid when at least two of its four are, so a wood keeps its
- * gaps and a lone tree is not as wide as the column. Level 0 marks the
- * spans that are trees only, and a coarser span keeps the mark when every
- * span it was made of had it. With {@code leaves} in place of {@code true},
- * only leaves thin out: a trunk stays under the rule as built, so a far
- * tree keeps it.
+ * <p>Debug: with {@code -Dolivine.debug.solidTrees=true} no span is marked,
+ * and trees are solid wherever one of the four is, like the land: the rule
+ * the tree rule was compared with.
  */
 public final class LevelBuilder {
-	/** A coarser column is solid where at least this many of its four are. 1 is the rule as built; 0 keeps one of the four as it is. */
-	public static final int AT_LEAST = Math.max(0, Math.min(4, Integer.getInteger("olivine.debug.mergeAtLeast", 1)));
-	/** Debug: with {@code olivine.debug.thinTrees=leaves} only leaves thin out, and trunks stay under the rule as built. */
-	public static final boolean THIN_LEAVES_ONLY = "leaves".equals(System.getProperty("olivine.debug.thinTrees"));
-	/** Debug: trees are solid only where at least two of the four have them. */
-	public static final boolean THIN_TREES = THIN_LEAVES_ONLY || Boolean.getBoolean("olivine.debug.thinTrees");
+	/** False only with the debug switch that keeps trees solid like the land. Level 0 then marks no span. */
+	public static final boolean THIN_TREES = !Boolean.getBoolean("olivine.debug.solidTrees");
 	/** Heights at which the spans of four columns start or end, at most. */
 	private static final int MAX_HEIGHTS = 4 * ChunkColumns.MAX_SPANS * 2;
 
@@ -129,12 +124,6 @@ public final class LevelBuilder {
 		this.end[2] = start[c2 + 1];
 		this.first[3] = start[c3];
 		this.end[3] = start[c3 + 1];
-		if (AT_LEAST == 0) {
-			// Only the first of the four is looked at.
-			this.end[1] = this.first[1];
-			this.end[2] = this.first[2];
-			this.end[3] = this.first[3];
-		}
 
 		// Every height at which one of the four changes, from the top down, each height once.
 		int[] heights = this.heights;
@@ -169,7 +158,7 @@ public final class LevelBuilder {
 				s++;
 				continue;
 			}
-			// A run: the stretches from here down that at least one of the four covers.
+			// A run: the stretches from here down that are solid in the new column.
 			int last = s;
 			while (last + 1 < stretches && this.covered(last + 1)) {
 				last++;
@@ -213,33 +202,34 @@ public final class LevelBuilder {
 				this.stretchColor[i] = this.wonColor;
 				this.stretchState[i] = this.wonState;
 			}
-			// Cut the run into spans where the colour changes for at least as many blocks as the column is wide.
+			// Cut the run into spans. A span ends where a tree gives way to land or land to a tree, whatever the
+			// colours, so that land never carries a tree's mark and a tree is not kept as land. Between two of a
+			// kind it ends where the colour changes for at least as many blocks as the column is wide.
 			int spanTop = heights[s];
 			int shownColor = this.stretchColor[s];
 			int shownState = this.stretchState[s];
-			boolean tree = THIN_TREES && this.treesOnly(s, s + 1);
+			boolean tree = this.treesOnly(s);
 			for (int i = s + 1; i <= last; ) {
-				if (this.stretchColor[i] == shownColor) {
-					tree = tree && this.treesOnly(i, i + 1);
-					i++;
-					continue;
-				}
+				boolean nextTree = this.treesOnly(i);
 				int next = i + 1;
-				while (next <= last && this.stretchColor[next] == this.stretchColor[i]) {
+				while (next <= last && this.stretchColor[next] == this.stretchColor[i] && this.treesOnly(next) == nextTree) {
 					next++;
 				}
-				if (heights[i] - heights[next] >= wide && count < ChunkColumns.MAX_SPANS - 1) {
-					this.column[count++] = Spans.pack(heights[i], spanTop, shownState, light, tree);
+				boolean cut = nextTree != tree || this.stretchColor[i] != shownColor && heights[i] - heights[next] >= wide;
+				if (cut && count < ChunkColumns.MAX_SPANS - 1) {
+					this.column[count++] = Spans.pack(heights[i], spanTop, shownState, light, tree ? Spans.TREE : 0L);
 					spanTop = heights[i];
 					shownColor = this.stretchColor[i];
 					shownState = this.stretchState[i];
-					tree = THIN_TREES && this.treesOnly(i, next);
+					tree = nextTree;
 				} else {
-					tree = tree && this.treesOnly(i, next);
+					// It joins the span in hand: more of the same, a colour too thin to show, or what there is no
+					// room to give a span of its own. With land in it the span is land.
+					tree = tree && nextTree;
 				}
 				i = next;
 			}
-			this.column[count++] = Spans.pack(heights[last + 1], spanTop, shownState, light, tree);
+			this.column[count++] = Spans.pack(heights[last + 1], spanTop, shownState, light, tree ? Spans.TREE : 0L);
 			if (count == ChunkColumns.MAX_SPANS) {
 				return count;
 			}
@@ -262,42 +252,34 @@ public final class LevelBuilder {
 		return n + 1;
 	}
 
-	/** True when every span that covers the stretches from one to another, the last left out, is of trees only. */
-	private boolean treesOnly(int from, int to) {
-		for (int i = from * 4; i < to * 4; i++) {
-			if (this.cover[i] >= 0 && !Spans.tree(this.from[this.cover[i]])) {
+	/** True when every span that covers a stretch is a tree's. */
+	private boolean treesOnly(int stretch) {
+		for (int i = stretch * 4, end = i + 4; i < end; i++) {
+			if (this.cover[i] >= 0 && !Spans.ofTree(this.from[this.cover[i]])) {
 				return false;
 			}
 		}
 		return true;
 	}
 
+	/**
+	 * True when the new column is solid in a stretch. A span that does not
+	 * thin is enough by itself: land, or a trunk of level 0. Spans that thin
+	 * need to be two.
+	 */
 	private boolean covered(int stretch) {
 		int i = stretch * 4;
-		if (THIN_TREES) {
-			// Anything but a tree is enough by itself; trees need two of the four.
-			int trees = 0;
-			for (int k = 0; k < 4; k++) {
-				int span = this.cover[i + k];
-				if (span >= 0) {
-					if (!Spans.tree(this.from[span])) {
-						return true;
-					}
-					trees++;
-				}
-			}
-			return trees >= 2;
-		}
-		if (AT_LEAST <= 1) {
-			return (this.cover[i] & this.cover[i + 1] & this.cover[i + 2] & this.cover[i + 3]) >= 0;
-		}
-		int solid = 0;
+		int thin = 0;
 		for (int k = 0; k < 4; k++) {
-			if (this.cover[i + k] >= 0) {
-				solid++;
+			int span = this.cover[i + k];
+			if (span >= 0) {
+				if (!Spans.thins(this.from[span])) {
+					return true;
+				}
+				thin++;
 			}
 		}
-		return solid >= AT_LEAST;
+		return thin >= 2;
 	}
 
 	/** One of the four votes for the colour of a span of its own. */

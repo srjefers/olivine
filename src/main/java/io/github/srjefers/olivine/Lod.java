@@ -215,7 +215,7 @@ public final class Lod {
 			"LOD state: copied={} (unlit={} atUnload={} droppedAtUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
 				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | "
 				+ "meshes waiting={} done={} ({} by level) avg={}us ({}) max={}us | drawn sections={} of {} draws={} quads={} of {} arena={}MB refused={} "
-				+ "gpu avg={}us max={}us | worker errors={} | levels avg={}us, solid where {} of four are, heap above level 0={}KB | {} | slowest mesh: {} | after the first {}: {}",
+				+ "gpu avg={}us max={}us | worker errors={} | levels avg={}us, trees {}, heap above level 0={}KB | {} | slowest mesh: {} | after the first {}: {}",
 			capture.copied, capture.copiedUnlit, capture.copiedAtUnload, capture.droppedAtUnload, capture.forgotten, capture.waiting(),
 			capture.copyNs / copies / 1000L, capture.maxCopyNs / 1000L, String.format("%.1f", (double) capture.waitedFrames / copies),
 			workers.waitingBuilds(), buildNs.get() / builds / 1000L,
@@ -225,7 +225,7 @@ public final class Lod {
 			renderer.lastSections(), renderer.sectionCount(), renderer.lastDraws(), renderer.lastQuads(), renderer.quadCount(),
 			arena == null ? 0L : arena.bytesReserved() >> 20, arena == null ? 0L : arena.refused(),
 			gpu[1] == 0L ? 0L : gpu[0] / gpu[1] / 1000L, gpu[2] / 1000L, workerErrors.get(),
-			levelsNs.get() / builds / 1000L, LevelBuilder.AT_LEAST, store.coarseBytes() / 1024L, renderer.levelsNow(), slowestMesh,
+			levelsNs.get() / builds / 1000L, LevelBuilder.THIN_TREES ? "thinned" : "solid", store.coarseBytes() / 1024L, renderer.levelsNow(), slowestMesh,
 			FIRST_MESHES, slowestLaterMesh);
 	}
 
@@ -239,7 +239,7 @@ public final class Lod {
 		return "chunks_copied=" + capture.copied + " unlit=" + capture.copiedUnlit + " at_unload=" + capture.copiedAtUnload + " dropped_at_unload=" + capture.droppedAtUnload
 			+ " forgotten=" + capture.forgotten + " max_copy_us=" + capture.maxCopyNs / 1000L
 			+ " chunks_built=" + built.get() + " build_avg_us=" + buildNs.get() / Math.max(1L, built.get()) / 1000L
-			+ " levels_avg_us=" + levelsNs.get() / Math.max(1L, built.get()) / 1000L + " merge_at_least=" + LevelBuilder.AT_LEAST + " thin_trees=" + (LevelBuilder.THIN_LEAVES_ONLY ? "leaves" : String.valueOf(LevelBuilder.THIN_TREES))
+			+ " levels_avg_us=" + levelsNs.get() / Math.max(1L, built.get()) / 1000L + " trees=" + (LevelBuilder.THIN_TREES ? "thinned" : "solid")
 			+ " cave_limit=" + ColumnBuilder.CAVE_LIMIT + " store_chunks=" + store.chunkCount() + " spans=" + store.spanCount()
 			+ " heap_bytes=" + store.bytes() + " heap_bytes_above_level_0=" + store.coarseBytes()
 			+ " meshes=" + meshed.get() + " mesh_avg_us=" + meshNs.get() / Math.max(1L, meshed.get()) / 1000L
