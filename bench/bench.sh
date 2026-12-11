@@ -5,7 +5,8 @@
 #   bench/bench.sh generate [-P...]        create the test world and archive it
 #   bench/bench.sh extend [-P...]          generate around viewpoints added later
 #   bench/bench.sh shots <variant> [-P...] screenshots at the fixed viewpoints
-#   bench/bench.sh scene <name> <variant>  screenshots of a scene: platforms, end, levels or zoom
+#   bench/bench.sh scene <name> <variant>  screenshots of a scene: platforms, end, levels, zoom,
+#                                          far, nether, strip or stripzoom
 #   bench/bench.sh run <variant> [-P...]   one measured flight, one CSV
 #
 # A variant is baseline (nothing of Olivine's runs), lod (the LOD is on), or one
@@ -61,7 +62,7 @@ game() {
 }
 
 mode=$1
-[ -n "$mode" ] || { sed -n '2,15p' "$0"; exit 1; }
+[ -n "$mode" ] || { sed -n '2,16p' "$0"; exit 1; }
 shift
 mkdir -p "$RESULTS"
 stamp=$(date +%Y%m%d-%H%M%S)

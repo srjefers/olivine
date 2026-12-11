@@ -35,7 +35,8 @@ public final class BenchConfig {
 	public static final boolean SKIP_ROUTE = Boolean.getBoolean("olivine.bench.skipRoute");
 	/**
 	 * In GENERATE, open the existing world and only visit the poses, so a
-	 * viewpoint can be added without generating the route again.
+	 * viewpoint can be added without generating the route again. With a
+	 * scene named, the stops of the scene are visited instead.
 	 */
 	public static final boolean EXTEND = Boolean.getBoolean("olivine.bench.extend");
 	/**
@@ -47,13 +48,22 @@ public final class BenchConfig {
 	/**
 	 * In RUN, fly one lap of the route before the measured flight, so that
 	 * what the flight looks at has been visited once. Without it a run never
-	 * sees land it has left, and the LOD has nothing to draw.
+	 * sees land it has left, and the LOD has nothing to draw. In SHOTS the
+	 * same lap comes before the first stop, so that the pictures have the
+	 * land of the whole route behind them.
 	 */
 	public static final boolean PRELAP = Boolean.getBoolean("olivine.bench.prelap");
 	/** The render distance the driver sets. The benchmark's is 12; other values are for trying out changes to it. */
 	public static final int RENDER_DISTANCE = Integer.getInteger("olivine.bench.renderDistance", 12);
 	/** In SHOTS, stand at this many points spread evenly over the route instead of at the fixed viewpoints. */
 	public static final int ROUTE_POSES = Integer.getInteger("olivine.bench.routePoses", 0);
+	/**
+	 * Improved Transparency, which the benchmark has off, and Improved Fog, which it has on. They are for
+	 * photographing the other setting. The driver only plays with the options it finds written, so a play with
+	 * either changed comes after a PREPARE with the same change, and a plain PREPARE puts them back.
+	 */
+	public static final boolean IMPROVED_TRANSPARENCY = Boolean.getBoolean("olivine.bench.improvedTransparency");
+	public static final boolean IMPROVED_FOG = !"false".equalsIgnoreCase(System.getProperty("olivine.bench.improvedFog", "true"));
 
 	private BenchConfig() { }
 

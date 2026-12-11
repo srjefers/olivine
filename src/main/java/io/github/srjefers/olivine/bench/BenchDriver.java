@@ -57,15 +57,31 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	 *
 	 * @param shot whether SHOTS takes a screenshot here
 	 * @param use whether the use key is held down here, which looks through a spyglass the player holds
+	 * @param hud whether the HUD is shown here, and with it the hand of a player who is not a spectator
+	 * @param passing whether SHOTS only passes through: it goes on as soon as the chunks here are loaded and the LOD has copied them
 	 * @param commands run on the server once the chunks here have settled
 	 */
-	record Stop(String name, Route.Pose pose, boolean shot, boolean use, String... commands) {
+	record Stop(String name, Route.Pose pose, boolean shot, boolean use, boolean hud, boolean passing, String... commands) {
 		Stop(String name, Route.Pose pose) {
 			this(name, pose, true);
 		}
 
 		Stop(String name, Route.Pose pose, boolean shot, String... commands) {
 			this(name, pose, shot, false, commands);
+		}
+
+		Stop(String name, Route.Pose pose, boolean shot, boolean use, String... commands) {
+			this(name, pose, shot, use, false, false, commands);
+		}
+
+		/** The same stop with the HUD shown. */
+		Stop withHud() {
+			return new Stop(this.name, this.pose, this.shot, this.use, true, this.passing, this.commands);
+		}
+
+		/** A stop on the way to somewhere else: no picture, no commands, and no wait beyond the chunks. */
+		static Stop passing(String name, Route.Pose pose) {
+			return new Stop(name, pose, false, false, false, true);
 		}
 	}
 
@@ -94,6 +110,13 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	public static volatile LongSupplier drawableWaitNs = () -> -1L;
 	/** Set by the LOD: false while chunks wait to be copied, built or meshed. */
 	public static volatile BooleanSupplier lodIdle = () -> true;
+	/** Set by the LOD: false while a chunk the client has loaded waits to be copied. */
+	public static volatile BooleanSupplier lodCaptured = () -> true;
+	/**
+	 * Set by the LOD: writes its state to the log. The line gives the GPU time of the passes finished since the
+	 * line before it, so the driver asks for one when it begins to stand at a stop and one when it takes the picture.
+	 */
+	public static volatile Runnable lodLog = () -> { };
 	/** Set by the renderer: extra header lines for the CSV. */
 	public static volatile Supplier<Map<String, String>> rendererInfo = Map::of;
 
@@ -118,9 +141,10 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	private int prelapTick;
 	private int flyTick;
 	private long flyStartNs;
-	/** Frames drawn since the chunks settled at the current viewpoint. */
+	/** Frames drawn since the chunks settled at the current viewpoint, and the time the LOD took of the render thread in them. */
 	private int stillFrames;
 	private long stillStartNs;
+	private long stillLodCpuNs;
 	/** The file name of a screenshot to take at the end of the current frame, or null. */
 	private String pendingShot;
 	private long lastFrameNs;
@@ -156,6 +180,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.lastRenderCpuNs = renderCpuNow;
 		long drawableWait = drawableWaitNs.getAsLong();
 		this.stillFrames++;
+		this.stillLodCpuNs += lodCpu;
 		if (this.phase == Phase.FLY) {
 			Minecraft mc = Minecraft.getInstance();
 			this.log.add(
@@ -340,8 +365,15 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 					mc.gui.hud.toggle();
 				}
 				this.stops.addAll(poses());
-				this.startStop(mc);
-				this.to(Phase.SHOTS);
+				if (BenchConfig.PRELAP) {
+					place(player, Route.at(0), true);
+					this.resetSettle();
+					this.prelapTick = 0;
+					this.to(Phase.PRELAP);
+				} else {
+					this.startStop(mc);
+					this.to(Phase.SHOTS);
+				}
 			}
 			default -> this.fail(mc, "nothing to do in mode " + BenchConfig.MODE);
 		}
@@ -398,32 +430,48 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 		// Held down, the key uses what the player holds for as long as the stop lasts, as a finger on the mouse would.
 		mc.options.keyUse.setDown(stop.use());
-		if (this.afterSettleTicks == 0
-			&& (!this.chunksSettled(mc, 60, 40, 20 * 90, true) || !lodIdle.getAsBoolean() && this.settleTicks < 20 * 90)) {
-			return;
+		if (mc.gui.hud.isHidden() == stop.hud()) {
+			mc.gui.hud.toggle();
+		}
+		if (this.afterSettleTicks == 0) {
+			// A stop that is only passed through waits for its chunks and for the LOD's copies of them, and for nothing
+			// that is drawn. Any other waits until the game and the LOD have built all there is to see.
+			boolean settled = stop.passing()
+				? this.chunksSettled(mc, 10, 6, 20 * 90, false) && (lodCaptured.getAsBoolean() || this.settleTicks >= 20 * 90)
+				: this.chunksSettled(mc, 60, 40, 20 * 90, true) && (lodIdle.getAsBoolean() || this.settleTicks >= 20 * 90);
+			if (!settled) {
+				return;
+			}
 		}
 		this.afterSettleTicks++;
 		if (this.afterSettleTicks == 1) {
 			this.stillFrames = 0;
+			this.stillLodCpuNs = 0L;
 			this.stillStartNs = System.nanoTime();
+			if (stop.shot()) {
+				lodLog.run();
+			}
 			if (stop.commands().length > 0) {
 				Olivine.LOG.info("Stop {}: running {} commands", stop.name(), stop.commands().length);
 				this.runServerCommands(mc, stop.commands());
 			}
 		}
 		if (!stop.shot()) {
-			if (this.afterSettleTicks >= (stop.commands().length > 0 ? COMMAND_WAIT_TICKS : 20)) {
+			if (this.afterSettleTicks >= (stop.commands().length > 0 ? COMMAND_WAIT_TICKS : stop.passing() ? 1 : 20)) {
 				this.stopIndex++;
 				this.startStop(mc);
 			}
 			return;
 		}
 		if (this.afterSettleTicks == 60) {
-			// The frame rate standing still here, for comparing settings.
+			// The frame rate standing still here, what the LOD took of the render thread, and where the far plane is.
 			double seconds = (System.nanoTime() - this.stillStartNs) / 1e9;
-			Olivine.LOG.info("Standing at {}: {} frames in {} s, {} per second, {} ms each", stop.name(), this.stillFrames,
-				String.format("%.2f", seconds), String.format("%.1f", this.stillFrames / seconds),
-				String.format("%.3f", seconds * 1000.0 / Math.max(1, this.stillFrames)));
+			int frames = Math.max(1, this.stillFrames);
+			Olivine.LOG.info("Standing at {}: {} frames in {} s, {} per second, {} ms each, LOD on the render thread {} us each, far plane {}",
+				stop.name(), this.stillFrames, String.format("%.2f", seconds), String.format("%.1f", this.stillFrames / seconds),
+				String.format("%.3f", seconds * 1000.0 / frames), String.format("%.1f", this.stillLodCpuNs / 1000.0 / frames),
+				mc.gameRenderer.gameRenderState().levelRenderState.cameraRenderState.depthFar);
+			lodLog.run();
 		}
 		if (this.afterSettleTicks == 60) {
 			String file = BenchConfig.VARIANT + "-" + stop.name() + ".png";
@@ -510,7 +558,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	// ---- the measured flight --------------------------------------------
 
-	/** One lap of the route, not recorded, so that the measured flight looks at land it has visited. */
+	/** One lap of the route, not recorded, so that the measured flight, or the pictures, look at land that was visited. */
 	private void prelap(Minecraft mc) {
 		if (!this.chunksAround(mc)) {
 			// Wait at the start until the chunks there are loaded, as a flight does.
@@ -518,7 +566,12 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 		this.prelapTick += PRELAP_SPEED;
 		if (this.prelapTick >= Route.LOOP_TICKS) {
-			Olivine.LOG.info("Lap before the flight done in {} ticks", this.phaseTicks);
+			Olivine.LOG.info("Lap of the route done in {} ticks", this.phaseTicks);
+			if (BenchConfig.MODE == BenchConfig.Mode.SHOTS) {
+				this.startStop(mc);
+				this.to(Phase.SHOTS);
+				return;
+			}
 			place(mc.player, Route.at(0), true);
 			this.resetSettle();
 			this.to(Phase.SETTLE);
@@ -675,7 +728,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	private static List<Stop> poses() {
 		List<Stop> list = new ArrayList<>();
-		if (!BenchConfig.SCENE.isBlank() && BenchConfig.MODE == BenchConfig.Mode.SHOTS) {
+		if (!BenchConfig.SCENE.isBlank() && (BenchConfig.MODE == BenchConfig.Mode.SHOTS || BenchConfig.EXTEND)) {
 			list.addAll(Scenes.stops(BenchConfig.SCENE));
 			return list;
 		}
@@ -712,6 +765,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		o.inactivityFpsLimit().set(InactivityFpsLimit.MINIMIZED);
 		o.pauseOnLostFocus = false;
 		o.onboardAccessibility = false;
+		// The preset has set these two; a play that photographs the other setting says so.
+		o.improvedTransparency().set(BenchConfig.IMPROVED_TRANSPARENCY);
+		o.improvedFog().set(BenchConfig.IMPROVED_FOG);
 	}
 
 	private static String settingsSnapshot(Minecraft mc) {

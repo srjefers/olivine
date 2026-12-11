@@ -123,6 +123,12 @@ public final class Lod {
 			return info;
 		};
 		BenchDriver.lodIdle = Lod::idle;
+		BenchDriver.lodCaptured = () -> capture.waiting() == 0;
+		BenchDriver.lodLog = () -> {
+			if (level != null) {
+				logState();
+			}
+		};
 		MainPass.setDrawer(renderer);
 		// The LOD pass runs ahead of the frame, so screenshots asked for early in a frame are taken at its end.
 		LateScreenshots.setDrawsAhead(Lod::drawsAhead);
