@@ -1,6 +1,7 @@
 package io.github.srjefers.olivine.game;
 
 import io.github.srjefers.olivine.lod.ChunkColumns;
+import io.github.srjefers.olivine.lod.LevelBuilder;
 import io.github.srjefers.olivine.lod.Spans;
 import java.util.Arrays;
 import net.minecraft.world.level.block.Block;
@@ -9,8 +10,10 @@ import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.PalettedContainer;
 
 /**
- * Turns a chunk snapshot into columns. Runs on a worker; one builder per
- * thread, because it keeps its working arrays between chunks.
+ * Turns a chunk snapshot into columns: level 0 here, one column per block,
+ * and from it the coarser levels, which {@link LevelBuilder} makes. Runs on
+ * a worker; one builder per thread, because it keeps its working arrays
+ * between chunks.
  *
  * <p>A column is walked from the top down. Blocks that touch each other make
  * one run. A run is cut into spans where the colour changes, but only where
@@ -52,6 +55,7 @@ public final class ColumnBuilder {
 	private final int[] above = new int[ChunkColumns.SIZE * ChunkColumns.SIZE];
 	private final long[] column = new long[ChunkColumns.MAX_SPANS];
 	private long[] out = new long[2048];
+	private final LevelBuilder levels = new LevelBuilder();
 
 	// The snapshot's light, resolved per light section for the chunk being built.
 	private DataLayer[] sky;
@@ -59,6 +63,9 @@ public final class ColumnBuilder {
 	private boolean skyKnown;
 	private int lightBelow;
 	private int height;
+
+	/** How long the last build spent on the levels above 0, in nanoseconds. */
+	public long levelsNs;
 
 	public ChunkColumns build(ChunkSnapshot snapshot, BlockTable table) {
 		int sections = snapshot.states.length;
@@ -81,7 +88,7 @@ public final class ColumnBuilder {
 		for (int z = 0; z < 16; z++) {
 			for (int x = 0; x < 16; x++) {
 				start[z * 16 + x] = (short) total;
-				int count = this.walk(x, z, table.color);
+				int count = this.walk(x, z, table.color, table.tree);
 				if (this.out.length < total + count) {
 					this.out = Arrays.copyOf(this.out, Math.max(this.out.length * 2, total + count));
 				}
@@ -90,7 +97,11 @@ public final class ColumnBuilder {
 			}
 		}
 		start[start.length - 1] = (short) total;
-		return new ChunkColumns(snapshot.chunkX, snapshot.chunkZ, start, Arrays.copyOf(this.out, total));
+		// Level 0 is done; the coarser levels are made from it.
+		long levelsStart = System.nanoTime();
+		ChunkColumns columns = this.levels.build(snapshot.chunkX, snapshot.chunkZ, start, Arrays.copyOf(this.out, total), table.color);
+		this.levelsNs = System.nanoTime() - levelsStart;
+		return columns;
 	}
 
 	/** Writes one number per block into {@link #cells}, in y, z, x order. */
@@ -176,7 +187,7 @@ public final class ColumnBuilder {
 	}
 
 	/** Builds the spans of one column into {@link #column} and returns how many there are. */
-	private int walk(int x, int z, int[] colors) {
+	private int walk(int x, int z, int[] colors, boolean[] tree) {
 		int count = 0;
 		boolean inRun = false;
 		int top = 0;
@@ -184,6 +195,8 @@ public final class ColumnBuilder {
 		int shown = -1;
 		int light = 0;
 		int cover = -1;
+		// True while the span in hand is made of tree blocks only. The table marks none unless the debug rule is on.
+		boolean spanTree = false;
 		for (int y = this.height - 1; y >= 0; y--) {
 			int cell = this.cells[(y * 16 + z) * 16 + x];
 			if (cell >= 0 || cell == FILLED) {
@@ -192,22 +205,31 @@ public final class ColumnBuilder {
 					top = y + 1;
 					light = this.lightAt(x, y + 1, z);
 					shown = cell >= 0 ? (cover >= 0 ? cover : cell) : -1;
+					spanTree = cell >= 0 && tree[cell];
 				} else if (cell >= 0) {
 					if (shown < 0) {
 						shown = cell;
-					} else if (cell != shown && colors[cell] != colors[shown] && count < ChunkColumns.MAX_SPANS - 1
+					} else if (spanTree && !tree[cell] || cell != shown && colors[cell] != colors[shown] && count < ChunkColumns.MAX_SPANS - 1
 						&& this.sideIsOpen(x, y, z)) {
-						this.column[count++] = Spans.pack(y + 1, top, shown, light);
-						top = y + 1;
-						shown = cell;
+						// A span of a tree also ends where the tree does, in sight or not: what is under it must not thin out with it.
+						if (count < ChunkColumns.MAX_SPANS - 1) {
+							this.column[count++] = Spans.pack(y + 1, top, shown, light, spanTree);
+							top = y + 1;
+							shown = cell;
+							spanTree = tree[cell];
+						} else {
+							spanTree = false;
+						}
 					}
+				} else {
+					spanTree = false;
 				}
 				cover = -1;
 			} else {
 				if (inRun) {
 					inRun = false;
 					if (shown >= 0) {
-						this.column[count++] = Spans.pack(y + 1, top, shown, light);
+						this.column[count++] = Spans.pack(y + 1, top, shown, light, spanTree);
 						if (count == ChunkColumns.MAX_SPANS) {
 							return count;
 						}
@@ -217,7 +239,7 @@ public final class ColumnBuilder {
 			}
 		}
 		if (inRun && shown >= 0) {
-			this.column[count++] = Spans.pack(0, top, shown, light);
+			this.column[count++] = Spans.pack(0, top, shown, light, spanTree);
 		}
 		return count;
 	}

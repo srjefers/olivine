@@ -13,6 +13,7 @@ import io.github.srjefers.olivine.bench.BenchDriver;
 import io.github.srjefers.olivine.game.FrameHooks;
 import io.github.srjefers.olivine.game.MainPass;
 import io.github.srjefers.olivine.game.MoltenVkExport;
+import io.github.srjefers.olivine.lod.ChunkColumns;
 import io.github.srjefers.olivine.lod.LodStore;
 import io.github.srjefers.olivine.lod.QuadList;
 import io.github.srjefers.olivine.metal.LodNative;
@@ -23,6 +24,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -46,22 +48,58 @@ import org.joml.Vector4fc;
  * <p>Sections closer than the game's own render distance are left to the
  * game. A section that crosses that distance is drawn with a per-pixel test,
  * so the LOD starts on a circle around the camera.
+ *
+ * <p>The sections of all levels make a tree: a section of one level lies
+ * over four of the level below. Each frame the tree is walked from the top,
+ * and a section is drawn in place of its four while it is far enough away,
+ * so every place is drawn once, at one level. Where a section has finer
+ * land drawn beside it, it also draws its seam wall on that side, which
+ * closes what the different heights of the two levels would leave open.
  */
 public final class LodRenderer implements MainPass.Drawer {
-	/** A finished mesh from a worker. A null range means the section has nothing to draw. */
+	/**
+	 * A finished mesh from a worker. A null range means the section has nothing to draw.
+	 *
+	 * @param runEnd where each run of quads ends, as QuadList.runEnds gives it
+	 * @param quarters which quarters of the section had a chunk when it was meshed, as LodStore.quarters gives it
+	 */
 	public record MeshUpdate(
-		long key, long generation, long stamp, QuadArena.Range range, int[] faceEnd, int minHeight, int maxHeight) { }
+		long key, long generation, long stamp, QuadArena.Range range, int[] runEnd, int minHeight, int maxHeight, int seamMinHeight, int quarters) { }
 
-	private static final class SectionMesh {
-		long key;
+	/** One section of one level: its place in the tree, and its mesh once a worker has made it. */
+	private static final class Node {
+		final long key;
+		final int level;
+		final int x;
+		final int z;
+		/** The sections of the level below that lie under this one, in the order of LodStore.quarters; null where none is known. */
+		final Node[] children;
+
+		/** False until a worker has meshed this section once. A section with nothing to draw is meshed, with a null range. */
+		boolean meshed;
 		long stamp;
 		QuadArena.Range range;
-		/** Where each face's run of quads ends, counted from the start of the range. */
-		int[] faceEnd;
+		/** Where each run of quads ends, counted from the start of the range. */
+		int[] runEnd;
 		int minHeight;
 		int maxHeight;
-		/** Where it is in the list that is walked every frame. */
-		int index;
+		int seamMinHeight;
+		int quarters;
+
+		/** The frame in which the sections under this one were looked at in its place. */
+		long splitFrame;
+		// Set when the section is chosen for a frame: its corner from the camera, and how far its nearest point is.
+		float x0;
+		float z0;
+		float nearSquared;
+
+		Node(long key, int level, int x, int z) {
+			this.key = key;
+			this.level = level;
+			this.x = x;
+			this.z = z;
+			this.children = level == 0 ? null : new Node[4];
+		}
 	}
 
 	private record Retired(QuadArena.Range range, long lastPass) { }
@@ -78,6 +116,31 @@ public final class LodRenderer implements MainPass.Drawer {
 	private static final int CLIP_MARGIN = 16;
 	/** Debug: with {@code -Dolivine.debug.failPass=n} the n-th pass drawn is counted as failed, to see the LOD turn itself off. */
 	private static final long FAIL_PASS = Long.getLong("olivine.debug.failPass", 0L);
+	private static final int TOP_LEVEL = ChunkColumns.LEVELS - 1;
+	/**
+	 * Level 0 is drawn out to this many blocks, level 1 out to twice as far,
+	 * and so on: a section is drawn in place of its four while its nearest
+	 * point is farther than this times 2 to the power of their level.
+	 */
+	public static final int LEVEL_DISTANCE = Integer.getInteger("olivine.debug.levelDistance", 256);
+	/**
+	 * The chunks the server sends reach less than this many blocks beyond the
+	 * render distance (ChunkTrackingView.isWithinDistance). Out to there the
+	 * game may draw real terrain, and a coarser level stands higher than the
+	 * real land, so only level 0 is drawn there whatever the level distance.
+	 */
+	private static final int LOADED_MARGIN = 48;
+	/** Debug: with {@code -Dolivine.debug.levelTint=true} each level above 0 is tinted with a colour of its own. */
+	private static final boolean LEVEL_TINT = Boolean.getBoolean("olivine.debug.levelTint");
+	/** Debug: with {@code -Dolivine.debug.noSeams=true} no seam wall is drawn, to see what the seam walls close. */
+	private static final boolean NO_SEAMS = Boolean.getBoolean("olivine.debug.noSeams");
+	/**
+	 * Debug: with {@code -Dolivine.debug.forceLevel=n} every place beyond the loaded chunks is drawn at level n,
+	 * whatever its distance, to look at one level alone.
+	 */
+	private static final int FORCE_LEVEL = Integer.getInteger("olivine.debug.forceLevel", -1);
+	/** A section's runs join into this many draw records at most. */
+	private static final int MAX_RECORDS = 5;
 
 	private final Runnable onReady;
 
@@ -100,8 +163,22 @@ public final class LodRenderer implements MainPass.Drawer {
 	private long mtlDepth;
 
 	private final ConcurrentLinkedQueue<MeshUpdate> arrived = new ConcurrentLinkedQueue<>();
-	private final Long2ObjectOpenHashMap<SectionMesh> byKey = new Long2ObjectOpenHashMap<>();
-	private final ArrayList<SectionMesh> meshes = new ArrayList<>();
+	private final Long2ObjectOpenHashMap<Node> byKey = new Long2ObjectOpenHashMap<>();
+	/** The sections of the top level; every other section is reached from one of them. */
+	private final ArrayList<Node> roots = new ArrayList<>();
+	/** The sections chosen for the frame in hand. */
+	private final ArrayList<Node> chosen = new ArrayList<>();
+	private long frameNumber;
+	/** A section of each level is split into its four when it is nearer than this, squared. */
+	private final float[] splitSquared = new float[ChunkColumns.LEVELS];
+	// The camera and the limits of the frame in hand.
+	private double cameraX;
+	private double cameraZ;
+	private float clipSquared;
+	private float farSquared;
+	/** Sections that have quads, and their quads, by level. */
+	private final int[] heldSections = new int[ChunkColumns.LEVELS];
+	private final long[] heldQuads = new long[ChunkColumns.LEVELS];
 	/** Ranges no longer drawn, waiting for the GPU to finish the last pass that could use them. */
 	private final ArrayDeque<Retired> retired = new ArrayDeque<>();
 	private long generation = -1L;
@@ -109,6 +186,7 @@ public final class LodRenderer implements MainPass.Drawer {
 	private int lowestBlock;
 	private long lastPass;
 	private long quadsHeld;
+	private int sectionsHeld;
 
 	private ByteBuffer frame = newFrame(1024);
 	private final Matrix4f matrix = new Matrix4f();
@@ -128,6 +206,10 @@ public final class LodRenderer implements MainPass.Drawer {
 	private long recordedQuads;
 	private int mostDraws;
 	private long mostQuads;
+	private final int[] frameSections = new int[ChunkColumns.LEVELS];
+	private final long[] frameQuads = new long[ChunkColumns.LEVELS];
+	private final long[] recordedLevelSections = new long[ChunkColumns.LEVELS];
+	private final long[] recordedLevelQuads = new long[ChunkColumns.LEVELS];
 
 	/** @param onReady runs once, on some thread, when meshes can be stored */
 	public LodRenderer(Runnable onReady) {
@@ -162,18 +244,25 @@ public final class LodRenderer implements MainPass.Drawer {
 	/** Drops every mesh and starts over for another world. Render thread. */
 	public void reset(long newGeneration, int lowestBlock) {
 		ThreadRules.onRenderThread("resetting the LOD renderer");
-		for (SectionMesh mesh : this.meshes) {
-			this.retire(mesh.range);
+		for (Node node : this.byKey.values()) {
+			if (node.range != null) {
+				this.retire(node.range);
+			}
 		}
-		this.meshes.clear();
 		this.byKey.clear();
+		this.roots.clear();
+		this.chosen.clear();
 		this.quadsHeld = 0L;
+		this.sectionsHeld = 0;
+		Arrays.fill(this.heldSections, 0);
+		Arrays.fill(this.heldQuads, 0L);
 		this.generation = newGeneration;
 		this.lowestBlock = lowestBlock;
 	}
 
+	/** Sections that have quads, of every level. */
 	public int sectionCount() {
-		return this.meshes.size();
+		return this.sectionsHeld;
 	}
 
 	public long quadCount() {
@@ -201,6 +290,19 @@ public final class LodRenderer implements MainPass.Drawer {
 		return this.lastQuads;
 	}
 
+	/** For the debug log: the sections and quads held of each level, and those the last frame drew. Render thread. */
+	public String levelsNow() {
+		StringBuilder text = new StringBuilder("level distance " + LEVEL_DISTANCE);
+		if (FORCE_LEVEL >= 0) {
+			text.append(", level ").append(FORCE_LEVEL).append(" forced");
+		}
+		for (int level = 0; level < ChunkColumns.LEVELS; level++) {
+			text.append(" L").append(level).append("=").append(this.heldSections[level]).append('/').append(this.heldQuads[level])
+				.append(" drawn ").append(this.frameSections[level]).append('/').append(this.frameQuads[level]);
+		}
+		return text.toString();
+	}
+
 	@Override
 	public boolean beforeMainPass(LevelRenderState state, GpuTexture color, GpuTexture depth, Vector4fc clearColor) {
 		long start = System.nanoTime();
@@ -224,7 +326,7 @@ public final class LodRenderer implements MainPass.Drawer {
 			}
 			this.takeArrived();
 			this.freeRetired(ctx);
-			if (this.meshes.isEmpty()) {
+			if (this.sectionsHeld == 0) {
 				return false;
 			}
 			OptionsRenderState options = Minecraft.getInstance().gameRenderer.gameRenderState().optionsRenderState;
@@ -265,6 +367,12 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.recordedQuads += quads;
 				this.mostDraws = Math.max(this.mostDraws, this.lastDraws);
 				this.mostQuads = Math.max(this.mostQuads, quads);
+				if (this.lastDraws > 0) {
+					for (int level = 0; level < ChunkColumns.LEVELS; level++) {
+						this.recordedLevelSections[level] += this.frameSections[level];
+						this.recordedLevelQuads[level] += this.frameQuads[level];
+					}
+				}
 			}
 			FrameHooks.addLodCpuNs(System.nanoTime() - start);
 		}
@@ -278,45 +386,52 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.freeNow(update.range);
 				continue;
 			}
-			SectionMesh mesh = this.byKey.get(update.key);
-			if (mesh != null && mesh.stamp > update.stamp) {
+			Node node = this.node(LodStore.sectionLevel(update.key), LodStore.sectionX(update.key), LodStore.sectionZ(update.key));
+			if (node.meshed && node.stamp > update.stamp) {
 				// Two workers meshed the same section and the older result came last.
 				this.freeNow(update.range);
 				continue;
 			}
-			if (mesh != null) {
-				this.quadsHeld -= mesh.range.count();
-				this.retire(mesh.range);
-				if (update.range == null) {
-					this.remove(mesh);
-					continue;
-				}
-			} else {
-				if (update.range == null) {
-					continue;
-				}
-				mesh = new SectionMesh();
-				mesh.key = update.key;
-				mesh.index = this.meshes.size();
-				this.meshes.add(mesh);
-				this.byKey.put(update.key, mesh);
+			if (node.range != null) {
+				this.count(node, -1);
+				this.retire(node.range);
 			}
-			mesh.stamp = update.stamp;
-			mesh.range = update.range;
-			mesh.faceEnd = update.faceEnd;
-			mesh.minHeight = update.minHeight;
-			mesh.maxHeight = update.maxHeight;
-			this.quadsHeld += update.range.count();
+			node.meshed = true;
+			node.stamp = update.stamp;
+			node.range = update.range;
+			node.runEnd = update.runEnd;
+			node.minHeight = update.minHeight;
+			node.maxHeight = update.maxHeight;
+			node.seamMinHeight = update.seamMinHeight;
+			node.quarters = update.quarters;
+			if (node.range != null) {
+				this.count(node, 1);
+			}
 		}
 	}
 
-	private void remove(SectionMesh mesh) {
-		SectionMesh last = this.meshes.remove(this.meshes.size() - 1);
-		if (last != mesh) {
-			last.index = mesh.index;
-			this.meshes.set(mesh.index, last);
+	private void count(Node node, int sign) {
+		int quads = node.range.count();
+		this.quadsHeld += sign * quads;
+		this.sectionsHeld += sign;
+		this.heldQuads[node.level] += sign * quads;
+		this.heldSections[node.level] += sign;
+	}
+
+	/** The section at a place, made now if it is not known yet, together with the sections above it. */
+	private Node node(int level, int x, int z) {
+		long key = LodStore.sectionKey(level, x, z);
+		Node node = this.byKey.get(key);
+		if (node == null) {
+			node = new Node(key, level, x, z);
+			this.byKey.put(key, node);
+			if (level == TOP_LEVEL) {
+				this.roots.add(node);
+			} else {
+				this.node(level + 1, x >> 1, z >> 1).children[(z & 1) << 1 | x & 1] = node;
+			}
 		}
-		this.byKey.remove(mesh.key);
+		return node;
 	}
 
 	/** A pass already committed may still read the range, so it is freed when the GPU has finished that pass. */
@@ -346,81 +461,155 @@ public final class LodRenderer implements MainPass.Drawer {
 	}
 
 	/**
+	 * Chooses what to draw of a section and of everything under it. A section
+	 * far enough away is drawn itself. A nearer one is split: its four are
+	 * looked at in its place, each in the same way.
+	 *
+	 * <p>A section is split only when every quarter of it that has land has
+	 * been meshed at the level below. Until then it stays, coarser than asked
+	 * for, so nothing is missing while a worker is still at it. A section
+	 * that has not been meshed itself shows what there is under it.
+	 */
+	private void choose(Node node) {
+		int size = LodStore.SECTION_SIZE << node.level;
+		float x0 = (float) ((double) node.x * size - this.cameraX);
+		float z0 = (float) ((double) node.z * size - this.cameraZ);
+		float x1 = x0 + size;
+		float z1 = z0 + size;
+		// Across the ground, the section's nearest and farthest points from the camera.
+		float nearX = x0 > 0.0F ? x0 : x1 < 0.0F ? -x1 : 0.0F;
+		float nearZ = z0 > 0.0F ? z0 : z1 < 0.0F ? -z1 : 0.0F;
+		float farX = Math.max(-x0, x1);
+		float farZ = Math.max(-z0, z1);
+		float nearSquared = nearX * nearX + nearZ * nearZ;
+		if (farX * farX + farZ * farZ <= this.clipSquared || nearSquared >= this.farSquared) {
+			// All of it is the game's own terrain, or all of it is beyond the far plane. The same holds for what is under it.
+			return;
+		}
+		if (node.level > 0 && (!node.meshed || nearSquared < this.splitSquared[node.level] && canSplit(node))) {
+			node.splitFrame = this.frameNumber;
+			for (Node child : node.children) {
+				if (child != null) {
+					this.choose(child);
+				}
+			}
+			return;
+		}
+		if (node.range != null) {
+			node.x0 = x0;
+			node.z0 = z0;
+			node.nearSquared = nearSquared;
+			this.chosen.add(node);
+		}
+	}
+
+	private static boolean canSplit(Node node) {
+		for (int quarter = 0; quarter < 4; quarter++) {
+			if ((node.quarters >> quarter & 1) != 0 && (node.children[quarter] == null || !node.children[quarter].meshed)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** True when the section at a place was split in this frame, so that finer land is drawn there. */
+	private boolean isSplit(int level, int x, int z) {
+		Node node = this.byKey.get(LodStore.sectionKey(level, x, z));
+		return node != null && node.splitFrame == this.frameNumber;
+	}
+
+	/**
 	 * Writes the frame buffer: the header, then the draw records of every
-	 * section that is in view, beyond the game's own terrain and short of the
-	 * far plane. A section's quads are stored face by face, and the runs whose
-	 * faces all look away from the camera are left out, so a section takes up
-	 * to three records.
+	 * chosen section that is in view. A section's quads are stored run by run.
+	 * The runs whose faces all look away from the camera are left out, and a
+	 * seam wall is drawn only beside finer land, so a section takes up to
+	 * five records.
 	 *
 	 * @return how many draw records are listed
 	 */
 	private int listVisible(CameraRenderState camera, int renderDistance) {
-		int needed = LodNative.HEADER_BYTES + this.meshes.size() * 3 * LodNative.DRAW_BYTES;
-		if (this.frame.capacity() < needed) {
-			this.frame = newFrame(this.meshes.size() * 6);
-		}
-		ByteBuffer out = this.frame;
-		double cameraX = camera.pos.x;
+		this.frameNumber++;
+		this.chosen.clear();
+		Arrays.fill(this.frameSections, 0);
+		Arrays.fill(this.frameQuads, 0L);
+		this.cameraX = camera.pos.x;
+		this.cameraZ = camera.pos.z;
 		double cameraY = camera.pos.y;
-		double cameraZ = camera.pos.z;
 		// Everything is drawn relative to the camera, so the game's view rotation is all the view there is.
 		this.matrix.set(camera.projectionMatrix).mul(camera.viewRotationMatrix);
 		this.frustum.set(this.matrix);
 		float clipRadius = Math.max(0, renderDistance * 16 - CLIP_MARGIN);
-		float clipSquared = clipRadius * clipRadius;
-		float farSquared = camera.depthFar * camera.depthFar;
+		this.clipSquared = clipRadius * clipRadius;
+		this.farSquared = camera.depthFar * camera.depthFar;
+		float loaded = renderDistance * 16 + LOADED_MARGIN;
+		for (int level = 1; level <= TOP_LEVEL; level++) {
+			float split = Math.max((float) LEVEL_DISTANCE * (1 << (level - 1)), loaded);
+			if (FORCE_LEVEL >= 0) {
+				split = level > FORCE_LEVEL ? Float.POSITIVE_INFINITY : loaded;
+			}
+			this.splitSquared[level] = split * split;
+		}
+		for (int i = 0, n = this.roots.size(); i < n; i++) {
+			this.choose(this.roots.get(i));
+		}
+		int needed = LodNative.HEADER_BYTES + this.chosen.size() * MAX_RECORDS * LodNative.DRAW_BYTES;
+		if (this.frame.capacity() < needed) {
+			this.frame = newFrame(this.chosen.size() * MAX_RECORDS * 2);
+		}
+		ByteBuffer out = this.frame;
 		float originY = (float) (this.lowestBlock - cameraY);
-		int size = LodStore.SECTION_SIZE;
 
 		int at = LodNative.HEADER_BYTES;
 		int sections = 0;
 		int draws = 0;
 		long quads = 0L;
-		for (int i = 0, n = this.meshes.size(); i < n; i++) {
-			SectionMesh mesh = this.meshes.get(i);
-			float x0 = (float) ((double) LodStore.keyX(mesh.key) * size - cameraX);
-			float z0 = (float) ((double) LodStore.keyZ(mesh.key) * size - cameraZ);
-			float x1 = x0 + size;
-			float z1 = z0 + size;
-			// Across the ground, the section's nearest and farthest points from the camera.
-			float nearX = x0 > 0.0F ? x0 : x1 < 0.0F ? -x1 : 0.0F;
-			float nearZ = z0 > 0.0F ? z0 : z1 < 0.0F ? -z1 : 0.0F;
-			float farX = Math.max(-x0, x1);
-			float farZ = Math.max(-z0, z1);
-			float nearSquared = nearX * nearX + nearZ * nearZ;
-			if (farX * farX + farZ * farZ <= clipSquared || nearSquared >= farSquared) {
-				continue;
+		for (int i = 0, n = this.chosen.size(); i < n; i++) {
+			Node node = this.chosen.get(i);
+			int level = node.level;
+			float x0 = node.x0;
+			float z0 = node.z0;
+			float x1 = x0 + (LodStore.SECTION_SIZE << level);
+			float z1 = z0 + (LodStore.SECTION_SIZE << level);
+			// A seam wall is seen from outside the section only: the east one from east of its east side, and so on.
+			int seams = 0;
+			if (level > 0 && !NO_SEAMS) {
+				seams = (x1 < 0.0F && this.isSplit(level, node.x + 1, node.z) ? 1 : 0)
+					| (x0 > 0.0F && this.isSplit(level, node.x - 1, node.z) ? 2 : 0)
+					| (z1 < 0.0F && this.isSplit(level, node.x, node.z + 1) ? 4 : 0)
+					| (z0 > 0.0F && this.isSplit(level, node.x, node.z - 1) ? 8 : 0);
 			}
-			if (!this.frustum.testAab(x0, originY + mesh.minHeight, z0, x1, originY + mesh.maxHeight, z1)) {
+			int low = seams == 0 ? node.minHeight : Math.min(node.minHeight, node.seamMinHeight);
+			if (!this.frustum.testAab(x0, originY + low, z0, x1, originY + node.maxHeight, z1)) {
 				continue;
 			}
 			// A face can only be seen from its own side: tops from above the lowest of them, east faces from east of
-			// the section's west edge, and so on. Bit f is set when faces of kind f may be seen.
-			int seen = (originY + mesh.minHeight < 0.0F ? 1 : 0)
-				| (originY + mesh.maxHeight > 0.0F ? 2 : 0)
+			// the section's west edge, and so on. Bit r is set when run r is drawn.
+			int runs = (originY + node.minHeight < 0.0F ? 1 : 0)
+				| (originY + node.maxHeight > 0.0F ? 2 : 0)
 				| (x0 < 0.0F ? 4 : 0)
 				| (x1 > 0.0F ? 8 : 0)
 				| (z0 < 0.0F ? 16 : 0)
-				| (z1 > 0.0F ? 32 : 0);
-			int flags = nearSquared < clipSquared ? LodNative.DRAW_CLIPPED : 0;
-			int[] faceEnd = mesh.faceEnd;
-			boolean any = false;
-			for (int face = 0; face < QuadList.FACES; ) {
-				if ((seen >> face & 1) == 0) {
-					face++;
+				| (z1 > 0.0F ? 32 : 0)
+				| seams << QuadList.SEAM;
+			int flags = (node.nearSquared < this.clipSquared ? LodNative.DRAW_CLIPPED : 0) | level << LodNative.DRAW_LEVEL_SHIFT;
+			int[] runEnd = node.runEnd;
+			long drawn = 0L;
+			for (int run = 0; run < QuadList.RUNS; ) {
+				if ((runs >> run & 1) == 0) {
+					run++;
 					continue;
 				}
-				// Join this run with the runs after it that are seen too.
-				int from = face == 0 ? 0 : faceEnd[face - 1];
-				while (face < QuadList.FACES && (seen >> face & 1) != 0) {
-					face++;
+				// Join this run with the runs after it that are drawn too.
+				int from = run == 0 ? 0 : runEnd[run - 1];
+				while (run < QuadList.RUNS && (runs >> run & 1) != 0) {
+					run++;
 				}
-				int count = faceEnd[face - 1] - from;
+				int count = runEnd[run - 1] - from;
 				if (count == 0) {
 					continue;
 				}
-				out.putInt(at, mesh.range.block());
-				out.putInt(at + 4, mesh.range.first() + from);
+				out.putInt(at, node.range.block());
+				out.putInt(at + 4, node.range.first() + from);
 				out.putInt(at + 8, count);
 				out.putInt(at + 12, flags);
 				out.putFloat(at + 16, x0);
@@ -429,11 +618,13 @@ public final class LodRenderer implements MainPass.Drawer {
 				out.putFloat(at + 28, 0.0F);
 				at += LodNative.DRAW_BYTES;
 				draws++;
-				quads += count;
-				any = true;
+				drawn += count;
 			}
-			if (any) {
+			if (drawn > 0L) {
 				sections++;
+				quads += drawn;
+				this.frameSections[level]++;
+				this.frameQuads[level] += drawn;
 			}
 		}
 		this.lastSections = sections;
@@ -448,9 +639,9 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.matrix.m21(-this.matrix.m21());
 		this.matrix.m31(-this.matrix.m31());
 		this.matrix.get(0, out);
-		out.putFloat(64, clipSquared);
+		out.putFloat(64, this.clipSquared);
 		out.putFloat(68, DEPTH_SCALE);
-		out.putFloat(72, 0.0F);
+		out.putFloat(72, LEVEL_TINT ? 1.0F : 0.0F);
 		out.putFloat(76, 0.0F);
 		return draws;
 	}
@@ -591,12 +782,20 @@ public final class LodRenderer implements MainPass.Drawer {
 		}
 		QuadArena a = this.arena;
 		if (a != null) {
-			info.put("lod_meshes", "sections=" + this.meshes.size() + " quads=" + this.quadsHeld
+			info.put("lod_meshes", "sections=" + this.sectionsHeld + " quads=" + this.quadsHeld
 				+ " arena_bytes=" + a.bytesReserved() + " refused=" + a.refused());
 			long frames = Math.max(1L, this.recordedFrames);
 			info.put("lod_drawn", "frames=" + this.recordedFrames + " sections_mean=" + this.recordedSections / frames
 				+ " draws_mean=" + this.recordedDraws / frames + " draws_max=" + this.mostDraws
 				+ " quads_mean=" + this.recordedQuads / frames + " quads_max=" + this.mostQuads);
+			StringBuilder levels = new StringBuilder("level_distance=" + LEVEL_DISTANCE + " force_level=" + FORCE_LEVEL);
+			for (int level = 0; level < ChunkColumns.LEVELS; level++) {
+				levels.append(" L").append(level).append("=held ").append(this.heldSections[level]).append(" sections ")
+					.append(this.heldQuads[level]).append(" quads, drawn ")
+					.append(String.format("%.1f", (double) this.recordedLevelSections[level] / frames)).append(" sections ")
+					.append(this.recordedLevelQuads[level] / frames).append(" quads");
+			}
+			info.put("lod_levels", levels.toString());
 		}
 		return info;
 	}

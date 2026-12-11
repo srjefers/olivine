@@ -2,7 +2,7 @@
 //
 // Quads live in a few large Metal buffers in shared storage. Worker threads
 // write them through the buffers' memory; nothing is copied to the GPU. Each
-// frame the Java side hands over a list of draws, one per visible section,
+// frame the Java side hands over a list of draws, a few per visible section,
 // and one JNI call encodes and commits the whole pass.
 //
 // Nothing here waits on the GPU.
@@ -24,6 +24,11 @@ namespace {
 // vertex shader builds each quad's four corners by itself from the vertex
 // number: there is no vertex buffer, and one small index buffer, the same for
 // every draw, makes two triangles of each four corners.
+//
+// A quad's place and reach count columns of its section's level across the
+// ground and blocks upwards. A column of level n is 2^n blocks wide, so the
+// shader stretches a section by that across the ground; the level comes in
+// the draw's flags.
 //
 // Positions are relative to the camera, so floats keep their precision far
 // from the world's origin. Clip space comes ready from Java, already flipped
@@ -52,7 +57,8 @@ struct Frame {
     float4x4 clipFromCamera;
     float clipRadiusSquared;
     float depthScale;
-    float2 unused;
+    float levelTint;
+    float unused;
 };
 
 struct VertexOut {
@@ -71,6 +77,10 @@ constant float3 kSecondEdge[6] = {
 };
 // The game's own fixed shading of block faces.
 constant float kShade[6] = {1.0, 0.5, 0.6, 0.6, 0.8, 0.8};
+// Debug: the colour each level is tinted with when the frame asks for it.
+constant float3 kLevelTint[5] = {
+    float3(255, 255, 255), float3(40, 220, 60), float3(60, 120, 255), float3(255, 210, 40), float3(255, 60, 60)
+};
 
 vertex VertexOut lod_vertex(uint vertexId [[vertex_id]],
                             uint drawId [[instance_id]],
@@ -86,7 +96,9 @@ vertex VertexOut lod_vertex(uint vertexId [[vertex_id]],
     float3 position = float3(float(quad.place & 127), float((quad.place >> 14) & 4095), float((quad.place >> 7) & 127));
     position += kFirstEdge[face] * (float(quad.reach & 4095) * alongFirst);
     position += kSecondEdge[face] * (float((quad.reach >> 12) & 4095) * alongSecond);
-    float3 fromCamera = float3(draws[drawId].origin) + position;
+    uint level = (uint(draws[drawId].flags) >> 4) & 15;
+    float wide = float(1u << level);
+    float3 fromCamera = float3(draws[drawId].origin) + position * float3(wide, 1.0, wide);
 
     VertexOut out;
     out.position = frame.clipFromCamera * float4(fromCamera, 1.0);
@@ -94,6 +106,9 @@ vertex VertexOut lod_vertex(uint vertexId [[vertex_id]],
     // further away. Where it lies exactly on real terrain, the terrain wins.
     out.position.z *= frame.depthScale;
     float3 rgb = float3(float(quad.color & 255), float((quad.color >> 8) & 255), float((quad.color >> 16) & 255));
+    if (frame.levelTint > 0.5 && level > 0) {
+        rgb = mix(rgb, kLevelTint[min(level, 4u)], 0.4);
+    }
     out.color = float4(rgb * (kShade[face] / 255.0), 1.0);
     out.fromCamera = fromCamera.xz;
     return out;
@@ -118,7 +133,8 @@ struct FrameHeader {
     float clipFromCamera[16];
     float clipRadiusSquared;
     float depthScale;
-    float unused[2];
+    float levelTint;
+    float unused;
 };
 
 struct DrawRecord {
@@ -130,6 +146,7 @@ struct DrawRecord {
     float unused;
 };
 
+// Bit 0 of a draw's flags; bits 4 to 7 hold the section's level, which only the shader reads.
 const int32_t kDrawClipped = 1;
 
 // Blocks of quad memory at most.
