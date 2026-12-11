@@ -81,6 +81,10 @@ public final class Lod {
 	private static final AtomicLong maxMeshNs = new AtomicLong();
 	/** What the slowest mesh was, for the log. */
 	private static volatile String slowestMesh = "none";
+	/** The same without the first meshes of a world, which run while the game is still loading it. */
+	private static final int FIRST_MESHES = 1000;
+	private static final AtomicLong maxLaterMeshNs = new AtomicLong();
+	private static volatile String slowestLaterMesh = "none";
 	/** The part of buildNs that went into the levels above 0. */
 	private static final AtomicLong levelsNs = new AtomicLong();
 	private static final AtomicLongArray meshNsByLevel = new AtomicLongArray(ChunkColumns.LEVELS);
@@ -211,7 +215,7 @@ public final class Lod {
 			"LOD state: copied={} (unlit={} atUnload={} droppedAtUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
 				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | "
 				+ "meshes waiting={} done={} ({} by level) avg={}us ({}) max={}us | drawn sections={} of {} draws={} quads={} of {} arena={}MB refused={} "
-				+ "gpu avg={}us max={}us | worker errors={} | levels avg={}us, solid where {} of four are, heap above level 0={}KB | {} | slowest mesh: {}",
+				+ "gpu avg={}us max={}us | worker errors={} | levels avg={}us, solid where {} of four are, heap above level 0={}KB | {} | slowest mesh: {} | after the first {}: {}",
 			capture.copied, capture.copiedUnlit, capture.copiedAtUnload, capture.droppedAtUnload, capture.forgotten, capture.waiting(),
 			capture.copyNs / copies / 1000L, capture.maxCopyNs / 1000L, String.format("%.1f", (double) capture.waitedFrames / copies),
 			workers.waitingBuilds(), buildNs.get() / builds / 1000L,
@@ -221,7 +225,8 @@ public final class Lod {
 			renderer.lastSections(), renderer.sectionCount(), renderer.lastDraws(), renderer.lastQuads(), renderer.quadCount(),
 			arena == null ? 0L : arena.bytesReserved() >> 20, arena == null ? 0L : arena.refused(),
 			gpu[1] == 0L ? 0L : gpu[0] / gpu[1] / 1000L, gpu[2] / 1000L, workerErrors.get(),
-			levelsNs.get() / builds / 1000L, LevelBuilder.AT_LEAST, store.coarseBytes() / 1024L, renderer.levelsNow(), slowestMesh);
+			levelsNs.get() / builds / 1000L, LevelBuilder.AT_LEAST, store.coarseBytes() / 1024L, renderer.levelsNow(), slowestMesh,
+			FIRST_MESHES, slowestLaterMesh);
 	}
 
 	/** True when no chunk waits to be copied, built or meshed. Main thread. */
@@ -239,7 +244,7 @@ public final class Lod {
 			+ " heap_bytes=" + store.bytes() + " heap_bytes_above_level_0=" + store.coarseBytes()
 			+ " meshes=" + meshed.get() + " mesh_avg_us=" + meshNs.get() / Math.max(1L, meshed.get()) / 1000L
 			+ " mesh_max_us=" + maxMeshNs.get() / 1000L + " meshes_by_level=" + byLevel(false) + " mesh_avg_us_by_level=" + byLevel(true)
-			+ " worker_errors=" + workerErrors.get() + " slowest_mesh=[" + slowestMesh + "]";
+			+ " worker_errors=" + workerErrors.get() + " slowest_mesh=[" + slowestMesh + "] slowest_after_" + FIRST_MESHES + "=[" + slowestLaterMesh + "]";
 	}
 
 	/** How many meshes were made of each level, or the average time one took in microseconds, as "a/b/c/d/e". */
@@ -343,11 +348,18 @@ public final class Lod {
 		long took = System.nanoTime() - start;
 		meshNs.addAndGet(took);
 		long nth = meshed.incrementAndGet();
-		if (took > maxMeshNs.get()) {
+		if (took > maxMeshNs.get() || nth > FIRST_MESHES && took > maxLaterMeshNs.get()) {
 			// Two workers can both come here; the log only needs one of the slow ones.
-			slowestMesh = "level " + level + " quads=" + bench.quads.count() + " chunks=" + own + " meshing=" + (meshedAt - start) / 1000L
+			String what = "level " + level + " quads=" + bench.quads.count() + " chunks=" + own + " meshing=" + (meshedAt - start) / 1000L
 				+ "us storing=" + (start + took - meshedAt) / 1000L + "us cpu=" + (THREADS.getCurrentThreadCpuTime() - cpuStart) / 1000L
 				+ "us mesh number " + nth;
+			if (took > maxMeshNs.get()) {
+				slowestMesh = what;
+			}
+			if (nth > FIRST_MESHES && took > maxLaterMeshNs.get()) {
+				slowestLaterMesh = what;
+				maxLaterMeshNs.accumulateAndGet(took, Math::max);
+			}
 		}
 		maxMeshNs.accumulateAndGet(took, Math::max);
 		meshNsByLevel.addAndGet(level, took);

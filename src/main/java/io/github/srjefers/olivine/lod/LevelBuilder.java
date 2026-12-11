@@ -34,10 +34,12 @@ import java.util.Arrays;
  * <p>Debug: with {@code -Dolivine.debug.mergeAtLeast=n} a column is solid
  * only where at least n of its four are, to compare that rule with this one.
  * From 2 up, land can be lower and thinner than the land it stands for.
+ * With 0, one of the four stands for all of them and the other three are
+ * not looked at: the one at the lowest x and z.
  */
 public final class LevelBuilder {
-	/** A coarser column is solid where at least this many of its four are. 1 is the rule as built. */
-	public static final int AT_LEAST = Math.max(1, Math.min(4, Integer.getInteger("olivine.debug.mergeAtLeast", 1)));
+	/** A coarser column is solid where at least this many of its four are. 1 is the rule as built; 0 keeps one of the four as it is. */
+	public static final int AT_LEAST = Math.max(0, Math.min(4, Integer.getInteger("olivine.debug.mergeAtLeast", 1)));
 	/** Heights at which the spans of four columns start or end, at most. */
 	private static final int MAX_HEIGHTS = 4 * ChunkColumns.MAX_SPANS * 2;
 
@@ -111,6 +113,12 @@ public final class LevelBuilder {
 		this.end[2] = start[c2 + 1];
 		this.first[3] = start[c3];
 		this.end[3] = start[c3 + 1];
+		if (AT_LEAST == 0) {
+			// Only the first of the four is looked at.
+			this.end[1] = this.first[1];
+			this.end[2] = this.first[2];
+			this.end[3] = this.first[3];
+		}
 
 		// Every height at which one of the four changes, from the top down, each height once.
 		int[] heights = this.heights;
@@ -235,7 +243,7 @@ public final class LevelBuilder {
 
 	private boolean covered(int stretch) {
 		int i = stretch * 4;
-		if (AT_LEAST == 1) {
+		if (AT_LEAST <= 1) {
 			return (this.cover[i] & this.cover[i + 1] & this.cover[i + 2] & this.cover[i + 3]) >= 0;
 		}
 		int solid = 0;
