@@ -118,11 +118,21 @@ public final class LodRenderer implements MainPass.Drawer {
 	private static final long FAIL_PASS = Long.getLong("olivine.debug.failPass", 0L);
 	private static final int TOP_LEVEL = ChunkColumns.LEVELS - 1;
 	/**
+	 * The shortest level distance there is, and the default. Nearer than
+	 * this, coarser columns change how far land looks: open decision 16 of
+	 * docs/PLAN.md.
+	 */
+	public static final int MIN_LEVEL_DISTANCE = 512;
+	/**
 	 * Level 0 is drawn out to this many blocks, level 1 out to twice as far,
 	 * and so on: a section is drawn in place of its four while its nearest
-	 * point is farther than this times 2 to the power of their level.
+	 * point is farther than this times 2 to the power of their level. The
+	 * player's setting for it comes with the other settings; until then
+	 * {@code -Dolivine.debug.levelDistance=n} stands in for it, and like the
+	 * setting it cannot go under the shortest.
 	 */
-	public static final int LEVEL_DISTANCE = Integer.getInteger("olivine.debug.levelDistance", 256);
+	public static final int LEVEL_DISTANCE =
+		Math.max(MIN_LEVEL_DISTANCE, Integer.getInteger("olivine.debug.levelDistance", MIN_LEVEL_DISTANCE));
 	/**
 	 * The chunks the server sends reach less than this many blocks beyond the
 	 * render distance (ChunkTrackingView.isWithinDistance). Out to there the
