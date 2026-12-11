@@ -55,6 +55,12 @@ import org.joml.Vector4fc;
  * so every place is drawn once, at one level. Where a section has finer
  * land drawn beside it, it also draws its seam wall on that side, which
  * closes what the different heights of the two levels would leave open.
+ *
+ * <p>The walk leaves a section, and everything under it, as soon as none of
+ * it can be in view, so a frame looks at the sections in front of the camera
+ * and not at all the land there is. Whether a section is split does not
+ * depend on the view: a section in view asks it of the one beside it, in
+ * view or not, to know whether to draw its seam wall.
  */
 public final class LodRenderer implements MainPass.Drawer {
 	/**
@@ -72,6 +78,8 @@ public final class LodRenderer implements MainPass.Drawer {
 		final int level;
 		final int x;
 		final int z;
+		/** The section of the level above that this one lies under; null at the top level. */
+		final Node parent;
 		/** The sections of the level below that lie under this one, in the order of LodStore.quarters; null where none is known. */
 		final Node[] children;
 
@@ -86,18 +94,30 @@ public final class LodRenderer implements MainPass.Drawer {
 		int seamMinHeight;
 		int quarters;
 
-		/** The frame in which the sections under this one were looked at in its place. */
-		long splitFrame;
-		// Set when the section is chosen for a frame: its corner from the camera, and how far its nearest point is.
+		/**
+		 * The lowest and highest height of any mesh this section or one under it has had, seam walls included.
+		 * They only widen, so they may be wider than what is there now. Low is above high while there is no mesh.
+		 */
+		int treeLow = Integer.MAX_VALUE;
+		int treeHigh = Integer.MIN_VALUE;
+
+		/** The frame for which the fields below were worked out. */
+		long judgedFrame;
+		/** Whether any of the section lies between the game's own terrain and the end of the LOD, so that it or what is under it is drawn. */
+		boolean inRange;
+		/** Whether the sections under this one are drawn in its place. */
+		boolean split;
+		// Its corner from the camera, and how far its nearest point is.
 		float x0;
 		float z0;
 		float nearSquared;
 
-		Node(long key, int level, int x, int z) {
+		Node(long key, int level, int x, int z, Node parent) {
 			this.key = key;
 			this.level = level;
 			this.x = x;
 			this.z = z;
+			this.parent = parent;
 			this.children = level == 0 ? null : new Node[4];
 		}
 	}
@@ -157,6 +177,8 @@ public final class LodRenderer implements MainPass.Drawer {
 	 * whatever its distance, to look at one level alone.
 	 */
 	private static final int FORCE_LEVEL = Integer.getInteger("olivine.debug.forceLevel", -1);
+	/** Debug: with {@code -Dolivine.debug.walkAll=true} the walk goes into sections that are out of view too, to see what leaving them saves. */
+	private static final boolean WALK_ALL = Boolean.getBoolean("olivine.debug.walkAll");
 	/** A section's runs join into this many draw records at most. */
 	private static final int MAX_RECORDS = 5;
 
@@ -226,6 +248,18 @@ public final class LodRenderer implements MainPass.Drawer {
 	private long recordedQuads;
 	private int mostDraws;
 	private long mostQuads;
+	/** Sections the walk looked at in the frame in hand, and those it left because nothing under them was in view. */
+	private int walked;
+	private int leftOutOfView;
+	/** Sections drawn coarser than their distance asks for in the frame in hand, because a mesh under them is not there yet. */
+	private int heldBack;
+	/** Borders with finer land that the frame in hand looks at from the coarser side, where no seam wall can close them. */
+	private int coarseSideBorders;
+	private long recordedWalked;
+	private long recordedLeft;
+	private long recordedHeldBack;
+	private long recordedCoarseSide;
+	private long framesWithCoarseSide;
 	private final int[] frameSections = new int[ChunkColumns.LEVELS];
 	private final long[] frameQuads = new long[ChunkColumns.LEVELS];
 	private final long[] recordedLevelSections = new long[ChunkColumns.LEVELS];
@@ -316,6 +350,8 @@ public final class LodRenderer implements MainPass.Drawer {
 		if (FORCE_LEVEL >= 0) {
 			text.append(", level ").append(FORCE_LEVEL).append(" forced");
 		}
+		text.append(", walk ").append(this.walked).append(" left ").append(this.leftOutOfView).append(" held back ").append(this.heldBack)
+			.append(" coarse-side borders ").append(this.coarseSideBorders);
 		for (int level = 0; level < ChunkColumns.LEVELS; level++) {
 			text.append(" L").append(level).append("=").append(this.heldSections[level]).append('/').append(this.heldQuads[level])
 				.append(" drawn ").append(this.frameSections[level]).append('/').append(this.frameQuads[level]);
@@ -385,6 +421,11 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.recordedSections += this.lastDraws == 0 ? 0 : this.lastSections;
 				this.recordedDraws += this.lastDraws;
 				this.recordedQuads += quads;
+				this.recordedWalked += this.walked;
+				this.recordedLeft += this.leftOutOfView;
+				this.recordedHeldBack += this.heldBack;
+				this.recordedCoarseSide += this.coarseSideBorders;
+				this.framesWithCoarseSide += this.coarseSideBorders > 0 ? 1 : 0;
 				this.mostDraws = Math.max(this.mostDraws, this.lastDraws);
 				this.mostQuads = Math.max(this.mostQuads, quads);
 				if (this.lastDraws > 0) {
@@ -426,6 +467,11 @@ public final class LodRenderer implements MainPass.Drawer {
 			node.quarters = update.quarters;
 			if (node.range != null) {
 				this.count(node, 1);
+				int low = Math.min(update.minHeight, update.seamMinHeight);
+				for (Node above = node; above != null; above = above.parent) {
+					above.treeLow = Math.min(above.treeLow, low);
+					above.treeHigh = Math.max(above.treeHigh, update.maxHeight);
+				}
 			}
 		}
 	}
@@ -443,12 +489,13 @@ public final class LodRenderer implements MainPass.Drawer {
 		long key = LodStore.sectionKey(level, x, z);
 		Node node = this.byKey.get(key);
 		if (node == null) {
-			node = new Node(key, level, x, z);
+			Node parent = level == TOP_LEVEL ? null : this.node(level + 1, x >> 1, z >> 1);
+			node = new Node(key, level, x, z, parent);
 			this.byKey.put(key, node);
-			if (level == TOP_LEVEL) {
+			if (parent == null) {
 				this.roots.add(node);
 			} else {
-				this.node(level + 1, x >> 1, z >> 1).children[(z & 1) << 1 | x & 1] = node;
+				parent.children[(z & 1) << 1 | x & 1] = node;
 			}
 		}
 		return node;
@@ -481,16 +528,33 @@ public final class LodRenderer implements MainPass.Drawer {
 	}
 
 	/**
-	 * Chooses what to draw of a section and of everything under it. A section
-	 * far enough away is drawn itself. A nearer one is split: its four are
-	 * looked at in its place, each in the same way.
+	 * Works out, once a frame, where a section lies from the camera and
+	 * whether it is split: whether the sections under it are drawn in its
+	 * place. A section nearer than its level's distance is split, and one
+	 * farther away is drawn itself.
 	 *
 	 * <p>A section is split only when every quarter of it that has land has
 	 * been meshed at the level below. Until then it stays, coarser than asked
 	 * for, so nothing is missing while a worker is still at it. A section
-	 * that has not been meshed itself shows what there is under it.
+	 * that has not been meshed itself is split, and shows what there is
+	 * under it.
+	 *
+	 * <p>The answer depends on where the camera is and not on where it
+	 * looks, so it is the same for a section out of view. A section whose
+	 * parent is not split is not drawn at all, and neither is one that lies
+	 * wholly inside the game's own terrain or beyond the end of the LOD:
+	 * none of them is split.
 	 */
-	private void choose(Node node) {
+	private boolean judge(Node node) {
+		if (node.judgedFrame == this.frameNumber) {
+			return node.split;
+		}
+		node.judgedFrame = this.frameNumber;
+		node.inRange = false;
+		node.split = false;
+		if (node.parent != null && !this.judge(node.parent)) {
+			return false;
+		}
 		int size = LodStore.SECTION_SIZE << node.level;
 		float x0 = (float) ((double) node.x * size - this.cameraX);
 		float z0 = (float) ((double) node.z * size - this.cameraZ);
@@ -502,23 +566,49 @@ public final class LodRenderer implements MainPass.Drawer {
 		float farX = Math.max(-x0, x1);
 		float farZ = Math.max(-z0, z1);
 		float nearSquared = nearX * nearX + nearZ * nearZ;
+		node.x0 = x0;
+		node.z0 = z0;
+		node.nearSquared = nearSquared;
 		if (farX * farX + farZ * farZ <= this.clipSquared || nearSquared >= this.farSquared) {
 			// All of it is the game's own terrain, or all of it is beyond the far plane. The same holds for what is under it.
+			return false;
+		}
+		node.inRange = true;
+		if (node.level > 0) {
+			boolean ready = nearSquared < this.splitSquared[node.level] && canSplit(node);
+			if (node.meshed && !ready && nearSquared < this.splitSquared[node.level]) {
+				this.heldBack++;
+			}
+			node.split = !node.meshed || ready;
+		}
+		return node.split;
+	}
+
+	/**
+	 * Chooses what to draw of a section and of everything under it: the
+	 * section itself, or, when it is split, what each of its four chooses.
+	 * Nothing is chosen of a section that has no part in view.
+	 */
+	private void choose(Node node, float originY) {
+		this.walked++;
+		boolean split = this.judge(node);
+		if (!node.inRange || node.treeLow > node.treeHigh) {
 			return;
 		}
-		if (node.level > 0 && (!node.meshed || nearSquared < this.splitSquared[node.level] && canSplit(node))) {
-			node.splitFrame = this.frameNumber;
+		int size = LodStore.SECTION_SIZE << node.level;
+		if (!WALK_ALL && !this.frustum.testAab(
+			node.x0, originY + node.treeLow, node.z0, node.x0 + size, originY + node.treeHigh, node.z0 + size)) {
+			// No mesh of this section or under it reaches outside this box, so none of them is in view.
+			this.leftOutOfView++;
+			return;
+		}
+		if (split) {
 			for (Node child : node.children) {
 				if (child != null) {
-					this.choose(child);
+					this.choose(child, originY);
 				}
 			}
-			return;
-		}
-		if (node.range != null) {
-			node.x0 = x0;
-			node.z0 = z0;
-			node.nearSquared = nearSquared;
+		} else if (node.range != null) {
 			this.chosen.add(node);
 		}
 	}
@@ -532,10 +622,10 @@ public final class LodRenderer implements MainPass.Drawer {
 		return true;
 	}
 
-	/** True when the section at a place was split in this frame, so that finer land is drawn there. */
+	/** True when the section at a place is split in this frame, so that finer land is drawn there, in view or not. */
 	private boolean isSplit(int level, int x, int z) {
 		Node node = this.byKey.get(LodStore.sectionKey(level, x, z));
-		return node != null && node.splitFrame == this.frameNumber;
+		return node != null && this.judge(node);
 	}
 
 	/**
@@ -550,6 +640,10 @@ public final class LodRenderer implements MainPass.Drawer {
 	private int listVisible(CameraRenderState camera, int renderDistance) {
 		this.frameNumber++;
 		this.chosen.clear();
+		this.walked = 0;
+		this.leftOutOfView = 0;
+		this.heldBack = 0;
+		this.coarseSideBorders = 0;
 		Arrays.fill(this.frameSections, 0);
 		Arrays.fill(this.frameQuads, 0L);
 		this.cameraX = camera.pos.x;
@@ -574,15 +668,15 @@ public final class LodRenderer implements MainPass.Drawer {
 			}
 			this.splitSquared[level] = split * split;
 		}
+		float originY = (float) (this.lowestBlock - cameraY);
 		for (int i = 0, n = this.roots.size(); i < n; i++) {
-			this.choose(this.roots.get(i));
+			this.choose(this.roots.get(i), originY);
 		}
 		int needed = LodNative.HEADER_BYTES + this.chosen.size() * MAX_RECORDS * LodNative.DRAW_BYTES;
 		if (this.frame.capacity() < needed) {
 			this.frame = newFrame(this.chosen.size() * MAX_RECORDS * 2);
 		}
 		ByteBuffer out = this.frame;
-		float originY = (float) (this.lowestBlock - cameraY);
 
 		int at = LodNative.HEADER_BYTES;
 		int sections = 0;
@@ -598,10 +692,15 @@ public final class LodRenderer implements MainPass.Drawer {
 			// A seam wall is seen from outside the section only: the east one from east of its east side, and so on.
 			int seams = 0;
 			if (level > 0 && !NO_SEAMS) {
-				seams = (x1 < 0.0F && this.isSplit(level, node.x + 1, node.z) ? 1 : 0)
-					| (x0 > 0.0F && this.isSplit(level, node.x - 1, node.z) ? 2 : 0)
-					| (z1 < 0.0F && this.isSplit(level, node.x, node.z + 1) ? 4 : 0)
-					| (z0 > 0.0F && this.isSplit(level, node.x, node.z - 1) ? 8 : 0);
+				int finer = (this.isSplit(level, node.x + 1, node.z) ? 1 : 0)
+					| (this.isSplit(level, node.x - 1, node.z) ? 2 : 0)
+					| (this.isSplit(level, node.x, node.z + 1) ? 4 : 0)
+					| (this.isSplit(level, node.x, node.z - 1) ? 8 : 0);
+				seams = finer & ((x1 < 0.0F ? 1 : 0) | (x0 > 0.0F ? 2 : 0) | (z1 < 0.0F ? 4 : 0) | (z0 > 0.0F ? 8 : 0));
+				// A border looked at from the coarser side has no wall of this section's to close it. It needs none
+				// while the finer land's own faces are enough, which a tree that thinned out on this side can undo.
+				// Finer land is the nearer land, so this only comes up while a mesh is late.
+				this.coarseSideBorders += Integer.bitCount(finer & ~seams);
 			}
 			int low = seams == 0 ? node.minHeight : Math.min(node.minHeight, node.seamMinHeight);
 			if (!this.frustum.testAab(x0, originY + low, z0, x1, originY + node.maxHeight, z1)) {
@@ -813,6 +912,9 @@ public final class LodRenderer implements MainPass.Drawer {
 			info.put("lod_drawn", "frames=" + this.recordedFrames + " sections_mean=" + this.recordedSections / frames
 				+ " draws_mean=" + this.recordedDraws / frames + " draws_max=" + this.mostDraws
 				+ " quads_mean=" + this.recordedQuads / frames + " quads_max=" + this.mostQuads);
+			info.put("lod_walk", "sections_looked_at_mean=" + this.recordedWalked / frames + " left_out_of_view_mean=" + this.recordedLeft / frames
+				+ " walk_all=" + WALK_ALL + " held_back_total=" + this.recordedHeldBack
+				+ " borders_from_the_coarse_side_total=" + this.recordedCoarseSide + " frames_with_one=" + this.framesWithCoarseSide);
 			StringBuilder levels = new StringBuilder(
 				"level_distance=" + LEVEL_DISTANCE + " follow_zoom=" + FOLLOW_ZOOM + " force_level=" + FORCE_LEVEL);
 			for (int level = 0; level < ChunkColumns.LEVELS; level++) {
