@@ -22,7 +22,7 @@ A session is one conversation with the AI coding tool, from an empty context to 
 | Work | Sessions | What each session does |
 |---|---|---|
 | Fixes before phase 2 | 2 | A: the cave rule, and the frame's GPU time. B: a failed pass, the mixins and the MoltenVK setting |
-| 2. Levels (M) | 4 | 1: the level pyramid and the selection by distance, drawn without holes between levels. 2: the levels measured: flights against phase 1, the level distance, and the fixed viewpoints. 3: culling and the far plane. 4: the VRAM cap, the 30-minute loop, and the GPU limit carried over from phase 1 |
+| 2. Levels (M) | 4 | 1: the level pyramid and the selection by distance, drawn without holes between levels. 2: the levels measured: flights against phase 1, how far level 0 can reach without costing frames, how four columns become one without losing the land's shape, and the fixed viewpoints. 3: culling and the far plane. 4: the VRAM cap, the 30-minute loop, and the GPU limit carried over from phase 1 |
 | 3. Persistence (M) | 3 | 1: region files and the I/O thread, until the horizon is back after a restart. 2: the RAM and disk caps, and the loop. 3: world and dimension change |
 | 4. Looks (L) | 4 | 1: block textures. 2: tint and light. 3: fog and sky. 4: water, the terrain-to-LOD band and the chunk fade |
 | 5. Living world (M) | 3 | 1: block changes. 2: resource reload, resize, failures and inactive mode. 3: settings, other mods, and the scripted pass over every case |

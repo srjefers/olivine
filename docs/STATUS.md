@@ -1,6 +1,6 @@
 # Where the work stands
 
-Rewritten at the end of every session; the rules are under "Sessions" in [PLAN.md](PLAN.md). Last written 2026-12-10, after session 1 of phase 2.
+Rewritten at the end of every session; the rules are under "Sessions" in [PLAN.md](PLAN.md). Last written 2026-12-11, after session 1 of phase 2 and your answers to it.
 
 ## Done
 
@@ -14,7 +14,11 @@ Rewritten at the end of every session; the rules are under "Sessions" in [PLAN.m
 
 A session takes the first item that is not yours. If an item of yours comes before it and is not done, the session says so and stops.
 
-1. Phase 2, session 2: the levels measured. One flight each at level distances 256, 384, 512 and one so large that only level 0 is drawn (`-Polivine.debug.levelDistance=N`), then three at the distance chosen, set against session B's flights on mains power. With them: the columns' heap, the quads held and the workers' times with five levels. The four fixed viewpoints and the scene `levels`, photographed without the tint. The level distance is then put to you, with the pictures and the numbers.
+1. Phase 2, session 2: the levels measured. Two things you asked for on 2026-12-11 lead it.
+   - *How far level 0 can reach without costing frames.* One flight each at level distances from 256 up to one so large that only level 0 is drawn (`-Polivine.debug.levelDistance=N`), set against session B's flights on mains power: frame time, the pass's GPU time and the quads drawn at each. Then three flights at the distance that comes out.
+   - *How four columns become one without losing the land's shape.* The rule as built against others, on the same land: pictures, quads and heap. And how LOD mods other than Distant Horizons keep detail far away, read only in their public pages and public documentation. Their code and shaders are not opened.
+
+   With them: the columns' heap, the quads held and the workers' times with five levels, and the four fixed viewpoints and the scene `levels` photographed without the tint. Both choices are then put to you, with the pictures and the numbers.
 2. Phase 2, session 3: culling and the far plane.
 3. Phase 2, session 4: the VRAM cap, the 30-minute loop, and the GPU limit carried over from phase 1.
 
@@ -25,11 +29,9 @@ Not in the way of any session: `develop` goes into `main` by a pull request of i
 Each has an assumption that holds until you say otherwise.
 
 - Which figure judges the LOD's GPU cost at the exit of phase 2: the pass's own time (1.96 ms) or what the LOD adds to the time the GPU is busy with a frame (1.51 ms in session A). Assumed: the pass's own time, as in phase 1.
-- The level distance: how far level 0 is drawn before level 1 takes over, with each level above reaching twice as far. Smaller is cheaper for the GPU and coarser to look at. Assumed: 256 blocks, until session 2 brings pictures and numbers.
-- Levels switch at once and meet edge to edge, where DESIGN.md has them overlap and cross-fade. As the camera moves, land changes shape in one frame at each border. Assumed: accepted until phase 4, which builds the dither and the cross-fade with it.
-- A coarser column is solid wherever any of the four under it is. Far land is never lower than the real land, and trees and peaks grow as wide as the column. The other way round, far forests would thin out and hills would sink. Assumed: as built.
-- The program that checks the pyramid and the mesher is not in the repository, because there are no automated tests for now (open decision 15). A copy is at `run/check/LevelCheck.java` on the dev Mac, in a folder git ignores. Assumed: it stays out.
-- The branch's name, `jefers/phase-2-levels`. Assumed: it stays.
+- The level distance: how far level 0 is drawn before level 1 takes over, with each level above reaching twice as far. You want it as large as it can be without costing frames (2026-12-11). Assumed: 256 blocks in the code until session 2 has measured the limit. A calculation, not a measurement: on the benchmark's window, with the game's default field of view of 70, a block is about 4.5 pixels wide at 256 blocks, 2.2 at 512 and 1.1 at 1,024, so where level 1 begins at 256 its columns are about 9 pixels wide.
+- What "without costing frames" is judged by. On the dev Mac the frame rate does not move: with level 0 everywhere out to the far plane, phase 1 held the display's 120 frames per second, 8.268 ms a frame against 8.245. What moves is the GPU time, and its limit stands for a base M1. Assumed: session 2 reports both at each level distance, and the limit is the GPU budget of DESIGN.md unless you say the dev Mac's frame rate is enough.
+- How four columns become one. As built, a coarser column is solid wherever any of the four under it is: far land is never lower than the real land, and trees and peaks grow as wide as the column. You want it evaluated, with neither the land's shape nor the frame rate given up (2026-12-11). Assumed: as built until session 2 has compared it with other rules.
 
 ## Carried over
 
@@ -56,6 +58,7 @@ What the review found that the two fix sessions did not take, and what sessions 
 | | The check of the mixins' targets reads the game's code before other mods change it. If another mod removes a call that Olivine hooks, the hook is missing and nothing says so | Phase 5, session 3, with other mods |
 | | What a pass that really fails on the GPU does to the game's own passes is not known. No harmless way to make one fail was found, so the case was forced by a debug switch | Phase 5, session 2, with failures |
 | | The display stopped pacing the game in three of session B's nine flights, all three on battery power, and in two of the eleven that session A names, on mains power. The cause is not known. `bench/bench.sh` does not notice a locked screen, with which the game draws a frame a second, and does not say when the Mac is on battery power | Nobody yet |
+| | Levels switch at once and meet edge to edge, where DESIGN.md has them overlap and cross-fade. As the camera moves, land changes shape in one frame at each border | Phase 4, session 4, defines it (your answer, 2026-12-11) |
 | | With five levels the columns take 13.8 KB of heap per chunk, standing in the scene `levels`, against 9.3 for level 0 alone in phase 1's flights over other land. Levels that each held a quarter of the level below would add a third. A coarser column holds more spans than a finer one | Phase 2, session 2, measures it in a flight. Phase 3, session 2, with the RAM cap |
 | | Every level's mesh is kept for all captured land, drawn or not. The scene holds 2.84 million quads and draws 0.22 million | Phase 2, session 4, with the VRAM cap |
 | | One section took 43 ms to mesh on a worker in one play of the scene, where the average is 1.3 to 1.8 ms. Not looked into | Phase 2, session 2 |

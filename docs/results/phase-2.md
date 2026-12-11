@@ -61,6 +61,16 @@ These are the last "LOD state" line of each play, standing at the last stop with
 - The level distance was not chosen from measurements.
 - Levels 3 and 4 are built and meshed for all captured land, and do not show at the default level distance until the far plane is raised.
 
+### Your answers, 2026-12-11
+
+1. **The level distance is not settled.** You want as much land as possible drawn block by block, before it turns into columns two blocks wide, for as far as that costs no frames. Session 2 looks for that limit with flights.
+2. **Levels switching at once**: phase 4 defines it.
+3. **How four columns become one is not settled.** You want it evaluated: neither the land's shape and detail nor the frame rate is to be given up. Session 2 compares rules in the game, and reads how LOD mods other than Distant Horizons keep detail far away. Of those mods only the public pages and public documentation are read. Their code and shaders are not opened, and nothing of theirs is copied or adapted.
+4. **The check program** stays out of the repository.
+5. **The branch** keeps its name.
+
+Phase 2 is not closed by this session: three sessions are left, and its exit criteria have not been judged.
+
 ### Pictures and logs
 
 The logs are `run/bench/results/<play>-lod.log`. The pictures are in `run/screenshots/phase-2/`: `try1-tint-*` from the first play, `try2-*` and `try3-*` from the second and third, `stress16-*` and `stress16noseams-*` from the last two. In `try2`, `try3` and the two `stress16` sets the picture `levels-high` was taken from y 230, inside the clouds; the scene as committed takes it from y 300. Git ignores `run/`, so all of these exist only on the dev Mac.
