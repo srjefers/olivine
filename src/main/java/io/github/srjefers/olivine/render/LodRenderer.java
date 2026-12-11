@@ -134,6 +134,11 @@ public final class LodRenderer implements MainPass.Drawer {
 	private static final boolean LEVEL_TINT = Boolean.getBoolean("olivine.debug.levelTint");
 	/** Debug: with {@code -Dolivine.debug.noSeams=true} no seam wall is drawn, to see what the seam walls close. */
 	private static final boolean NO_SEAMS = Boolean.getBoolean("olivine.debug.noSeams");
+	/**
+	 * Debug: with {@code -Dolivine.debug.forceLevel=n} every place beyond the loaded chunks is drawn at level n,
+	 * whatever its distance, to look at one level alone.
+	 */
+	private static final int FORCE_LEVEL = Integer.getInteger("olivine.debug.forceLevel", -1);
 	/** A section's runs join into this many draw records at most. */
 	private static final int MAX_RECORDS = 5;
 
@@ -283,6 +288,19 @@ public final class LodRenderer implements MainPass.Drawer {
 
 	public long lastQuads() {
 		return this.lastQuads;
+	}
+
+	/** For the debug log: the sections and quads held of each level, and those the last frame drew. Render thread. */
+	public String levelsNow() {
+		StringBuilder text = new StringBuilder("level distance " + LEVEL_DISTANCE);
+		if (FORCE_LEVEL >= 0) {
+			text.append(", level ").append(FORCE_LEVEL).append(" forced");
+		}
+		for (int level = 0; level < ChunkColumns.LEVELS; level++) {
+			text.append(" L").append(level).append("=").append(this.heldSections[level]).append('/').append(this.heldQuads[level])
+				.append(" drawn ").append(this.frameSections[level]).append('/').append(this.frameQuads[level]);
+		}
+		return text.toString();
 	}
 
 	@Override
@@ -526,6 +544,9 @@ public final class LodRenderer implements MainPass.Drawer {
 		float loaded = renderDistance * 16 + LOADED_MARGIN;
 		for (int level = 1; level <= TOP_LEVEL; level++) {
 			float split = Math.max((float) LEVEL_DISTANCE * (1 << (level - 1)), loaded);
+			if (FORCE_LEVEL >= 0) {
+				split = level > FORCE_LEVEL ? Float.POSITIVE_INFINITY : loaded;
+			}
 			this.splitSquared[level] = split * split;
 		}
 		for (int i = 0, n = this.roots.size(); i < n; i++) {
@@ -767,7 +788,7 @@ public final class LodRenderer implements MainPass.Drawer {
 			info.put("lod_drawn", "frames=" + this.recordedFrames + " sections_mean=" + this.recordedSections / frames
 				+ " draws_mean=" + this.recordedDraws / frames + " draws_max=" + this.mostDraws
 				+ " quads_mean=" + this.recordedQuads / frames + " quads_max=" + this.mostQuads);
-			StringBuilder levels = new StringBuilder("level_distance=" + LEVEL_DISTANCE);
+			StringBuilder levels = new StringBuilder("level_distance=" + LEVEL_DISTANCE + " force_level=" + FORCE_LEVEL);
 			for (int level = 0; level < ChunkColumns.LEVELS; level++) {
 				levels.append(" L").append(level).append("=held ").append(this.heldSections[level]).append(" sections ")
 					.append(this.heldQuads[level]).append(" quads, drawn ")

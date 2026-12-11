@@ -10,6 +10,7 @@ import io.github.srjefers.olivine.game.FrameHooks;
 import io.github.srjefers.olivine.game.LateScreenshots;
 import io.github.srjefers.olivine.game.MainPass;
 import io.github.srjefers.olivine.lod.ChunkColumns;
+import io.github.srjefers.olivine.lod.LevelBuilder;
 import io.github.srjefers.olivine.lod.LodStore;
 import io.github.srjefers.olivine.lod.QuadList;
 import io.github.srjefers.olivine.lod.SectionMesher;
@@ -18,6 +19,8 @@ import io.github.srjefers.olivine.metal.NativeLibrary;
 import io.github.srjefers.olivine.metal.NativeThread;
 import io.github.srjefers.olivine.render.LodRenderer;
 import io.github.srjefers.olivine.render.QuadArena;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
@@ -54,6 +57,7 @@ public final class Lod {
 	private static final long LOG_EVERY_NS = 5_000_000_000L;
 	/** A section of level 1 is meshed this long after a chunk changed it; each level above waits twice as long as the one below. */
 	private static final long MESH_DELAY_NS = 250_000_000L;
+	private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
 
 	/** What one worker thread keeps between jobs. */
 	private static final class Bench {
@@ -75,6 +79,10 @@ public final class Lod {
 	private static final AtomicLong meshNs = new AtomicLong();
 	private static final AtomicLong meshed = new AtomicLong();
 	private static final AtomicLong maxMeshNs = new AtomicLong();
+	/** What the slowest mesh was, for the log. */
+	private static volatile String slowestMesh = "none";
+	/** The part of buildNs that went into the levels above 0. */
+	private static final AtomicLong levelsNs = new AtomicLong();
 	private static final AtomicLongArray meshNsByLevel = new AtomicLongArray(ChunkColumns.LEVELS);
 	private static final AtomicLongArray meshedByLevel = new AtomicLongArray(ChunkColumns.LEVELS);
 	private static final AtomicLong workerErrors = new AtomicLong();
@@ -203,7 +211,7 @@ public final class Lod {
 			"LOD state: copied={} (unlit={} atUnload={} droppedAtUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
 				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | "
 				+ "meshes waiting={} done={} ({} by level) avg={}us ({}) max={}us | drawn sections={} of {} draws={} quads={} of {} arena={}MB refused={} "
-				+ "gpu avg={}us max={}us | worker errors={}",
+				+ "gpu avg={}us max={}us | worker errors={} | levels avg={}us, solid where {} of four are, heap above level 0={}KB | {} | slowest mesh: {}",
 			capture.copied, capture.copiedUnlit, capture.copiedAtUnload, capture.droppedAtUnload, capture.forgotten, capture.waiting(),
 			capture.copyNs / copies / 1000L, capture.maxCopyNs / 1000L, String.format("%.1f", (double) capture.waitedFrames / copies),
 			workers.waitingBuilds(), buildNs.get() / builds / 1000L,
@@ -212,7 +220,8 @@ public final class Lod {
 			workers.waitingMeshes() + parked.size(), meshed.get(), byLevel(false), meshNs.get() / meshes / 1000L, byLevel(true), maxMeshNs.get() / 1000L,
 			renderer.lastSections(), renderer.sectionCount(), renderer.lastDraws(), renderer.lastQuads(), renderer.quadCount(),
 			arena == null ? 0L : arena.bytesReserved() >> 20, arena == null ? 0L : arena.refused(),
-			gpu[1] == 0L ? 0L : gpu[0] / gpu[1] / 1000L, gpu[2] / 1000L, workerErrors.get());
+			gpu[1] == 0L ? 0L : gpu[0] / gpu[1] / 1000L, gpu[2] / 1000L, workerErrors.get(),
+			levelsNs.get() / builds / 1000L, LevelBuilder.AT_LEAST, store.coarseBytes() / 1024L, renderer.levelsNow(), slowestMesh);
 	}
 
 	/** True when no chunk waits to be copied, built or meshed. Main thread. */
@@ -225,11 +234,12 @@ public final class Lod {
 		return "chunks_copied=" + capture.copied + " unlit=" + capture.copiedUnlit + " at_unload=" + capture.copiedAtUnload + " dropped_at_unload=" + capture.droppedAtUnload
 			+ " forgotten=" + capture.forgotten + " max_copy_us=" + capture.maxCopyNs / 1000L
 			+ " chunks_built=" + built.get() + " build_avg_us=" + buildNs.get() / Math.max(1L, built.get()) / 1000L
+			+ " levels_avg_us=" + levelsNs.get() / Math.max(1L, built.get()) / 1000L + " merge_at_least=" + LevelBuilder.AT_LEAST
 			+ " cave_limit=" + ColumnBuilder.CAVE_LIMIT + " store_chunks=" + store.chunkCount() + " spans=" + store.spanCount()
 			+ " heap_bytes=" + store.bytes() + " heap_bytes_above_level_0=" + store.coarseBytes()
 			+ " meshes=" + meshed.get() + " mesh_avg_us=" + meshNs.get() / Math.max(1L, meshed.get()) / 1000L
 			+ " mesh_max_us=" + maxMeshNs.get() / 1000L + " meshes_by_level=" + byLevel(false) + " mesh_avg_us_by_level=" + byLevel(true)
-			+ " worker_errors=" + workerErrors.get();
+			+ " worker_errors=" + workerErrors.get() + " slowest_mesh=[" + slowestMesh + "]";
 	}
 
 	/** How many meshes were made of each level, or the average time one took in microseconds, as "a/b/c/d/e". */
@@ -258,8 +268,10 @@ public final class Lod {
 			return;
 		}
 		long start = System.nanoTime();
-		ChunkColumns columns = benches.get().builder.build(snapshot, BlockTable.get());
+		ColumnBuilder builder = benches.get().builder;
+		ChunkColumns columns = builder.build(snapshot, BlockTable.get());
 		buildNs.addAndGet(System.nanoTime() - start);
+		levelsNs.addAndGet(builder.levelsNs);
 		built.incrementAndGet();
 		if (!store.put(columns, snapshot.generation)) {
 			return;
@@ -314,10 +326,12 @@ public final class Lod {
 			return;
 		}
 		long start = System.nanoTime();
+		long cpuStart = THREADS.getCurrentThreadCpuTime();
 		bench.quads.clear();
 		bench.mesher.mesh(bench.grid, level, BlockTable.get().color, bench.quads);
 		int quarters = level == 0 ? 0 : LodStore.quarters(level, bench.grid);
 		Arrays.fill(bench.grid, 0, LodStore.gridSide(level) * LodStore.gridSide(level), null);
+		long meshedAt = System.nanoTime();
 		QuadArena.Range range = null;
 		if (bench.quads.count() > 0) {
 			range = arena.store(bench.quads);
@@ -328,7 +342,13 @@ public final class Lod {
 		}
 		long took = System.nanoTime() - start;
 		meshNs.addAndGet(took);
-		meshed.incrementAndGet();
+		long nth = meshed.incrementAndGet();
+		if (took > maxMeshNs.get()) {
+			// Two workers can both come here; the log only needs one of the slow ones.
+			slowestMesh = "level " + level + " quads=" + bench.quads.count() + " chunks=" + own + " meshing=" + (meshedAt - start) / 1000L
+				+ "us storing=" + (start + took - meshedAt) / 1000L + "us cpu=" + (THREADS.getCurrentThreadCpuTime() - cpuStart) / 1000L
+				+ "us mesh number " + nth;
+		}
 		maxMeshNs.accumulateAndGet(took, Math::max);
 		meshNsByLevel.addAndGet(level, took);
 		meshedByLevel.incrementAndGet(level);

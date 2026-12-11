@@ -30,8 +30,14 @@ import java.util.Arrays;
  * dirt under the grass from level 2 up. Without this the columns along a
  * chunk's edge, which level 0 cuts at every change of colour, would give
  * every coarser column its sixteen spans.
+ *
+ * <p>Debug: with {@code -Dolivine.debug.mergeAtLeast=n} a column is solid
+ * only where at least n of its four are, to compare that rule with this one.
+ * From 2 up, land can be lower and thinner than the land it stands for.
  */
 public final class LevelBuilder {
+	/** A coarser column is solid where at least this many of its four are. 1 is the rule as built. */
+	public static final int AT_LEAST = Math.max(1, Math.min(4, Integer.getInteger("olivine.debug.mergeAtLeast", 1)));
 	/** Heights at which the spans of four columns start or end, at most. */
 	private static final int MAX_HEIGHTS = 4 * ChunkColumns.MAX_SPANS * 2;
 
@@ -229,7 +235,16 @@ public final class LevelBuilder {
 
 	private boolean covered(int stretch) {
 		int i = stretch * 4;
-		return (this.cover[i] & this.cover[i + 1] & this.cover[i + 2] & this.cover[i + 3]) >= 0;
+		if (AT_LEAST == 1) {
+			return (this.cover[i] & this.cover[i + 1] & this.cover[i + 2] & this.cover[i + 3]) >= 0;
+		}
+		int solid = 0;
+		for (int k = 0; k < 4; k++) {
+			if (this.cover[i + k] >= 0) {
+				solid++;
+			}
+		}
+		return solid >= AT_LEAST;
 	}
 
 	/** One of the four votes for the colour of a span of its own. */

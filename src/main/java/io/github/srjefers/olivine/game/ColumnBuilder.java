@@ -64,6 +64,9 @@ public final class ColumnBuilder {
 	private int lightBelow;
 	private int height;
 
+	/** How long the last build spent on the levels above 0, in nanoseconds. */
+	public long levelsNs;
+
 	public ChunkColumns build(ChunkSnapshot snapshot, BlockTable table) {
 		int sections = snapshot.states.length;
 		this.height = Math.min(sections * 16, Spans.MAX_HEIGHT);
@@ -95,7 +98,10 @@ public final class ColumnBuilder {
 		}
 		start[start.length - 1] = (short) total;
 		// Level 0 is done; the coarser levels are made from it.
-		return this.levels.build(snapshot.chunkX, snapshot.chunkZ, start, Arrays.copyOf(this.out, total), table.color);
+		long levelsStart = System.nanoTime();
+		ChunkColumns columns = this.levels.build(snapshot.chunkX, snapshot.chunkZ, start, Arrays.copyOf(this.out, total), table.color);
+		this.levelsNs = System.nanoTime() - levelsStart;
+		return columns;
 	}
 
 	/** Writes one number per block into {@link #cells}, in y, z, x order. */
