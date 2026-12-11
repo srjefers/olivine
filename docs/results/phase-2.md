@@ -196,4 +196,5 @@ The logs and raw files are in `run/bench/results/`. The 117 pictures are in `run
 - **Proposed, and not built:** leaves always need two of the four; a trunk is kept at level 1 and thins with the leaves from level 2 up. Where level 2 begins a real trunk is 1.1 pixels wide at a level distance of 512, and 2.2 where level 1 begins (a calculation), so a trunk dropped from level 2 on is hardly seen to go. What that looks like beyond 1,024 blocks no picture shows yet.
 - **A rule chosen by where the camera is** was set aside. The rule is applied when a chunk's columns are built, not when they are drawn. Two rules would mean holding levels 1 to 4 twice, 33 MB of heap and 48 MB of Metal memory more in the flight, and a wood that changes shape as the camera climbs.
 - In the scene the variant's levels above 0 take 12,405 KB of heap, against 12,561 as built, and level 0 has 0.1% more spans. It was not flown.
+- **Decided.** You took the proposed rule for the trees, and said that the mod must not let the level distance go under 512: at 256 things far away change how they look. Both are built in session 3.
 
