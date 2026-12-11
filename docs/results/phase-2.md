@@ -174,7 +174,7 @@ Photographed at level distances of 256 and 512 and with level 0 alone. Terrain, 
 - Rules at 256: `20261211-101844-lod-k2-ld256`, `20261211-102235-lod-k3-ld256`, `20261211-124002-lod-k0-ld256` and `20261211-130746-lod-kt-ld256`. At 512: `20261211-125756-lod-k2-ld512`.
 - The scene and the viewpoints: the logs named `lod-ld<distance>`, `lod-ld<distance>tint`, `lod-k<rule>-l<level>`, `lod-k<rule>-ld256` and `lod-views-ld<distance>`, where the rule is 1, 2, 3, 0 or `t` for the trees.
 
-The logs and raw files are in `run/bench/results/`. The 105 pictures are in `run/screenshots/phase-2/session-2/` under the same names, with a page, `index.html`, that sets them side by side with the tables. Git ignores `run/`, so all of these exist only on the dev Mac.
+The logs and raw files are in `run/bench/results/`. The 117 pictures are in `run/screenshots/phase-2/session-2/` under the same names, with a page, `index.html`, that sets them side by side with the tables. Git ignores `run/`, so all of these exist only on the dev Mac.
 
 ### After the session: your answers, 2026-12-11
 
@@ -183,3 +183,17 @@ The logs and raw files are in `run/bench/results/`. The 105 pictures are in `run
 - **The rule is not chosen.** Every picture of the rules looked wrong to you, and the page was at fault in two ways. It said its crops were at full size, and on the dev Mac's display, which draws two pixels for each point, it showed them at twice the game's size. And most of its comparisons forced columns 4 and 8 blocks wide to begin 240 blocks away, to tell the rules apart, which the game never draws: at a level distance of 512 they begin at 1,024 and 2,048 blocks. The page now shows crops at the game's size, and whole pictures that change in place between the reference, the rule as built and the rule that thins trees.
 - **At the game's size and a level distance of 512**, one more play of the scene with the rule that thins trees (`lod-kt-ld512`): the three pictures differ from level 0 alone in 1,141 to 5,525 of 4,096,000 pixels with the rule as built and in 1,169 to 5,365 with the trees thinned, counting a pixel that differs by more than 3%. Between the two rules, 1,475 to 3,349 pixels differ. At 256 it is 22,192 and 20,217 against level 0 alone, in the view along the land. Standing there the game ran at 120 frames per second and drew 485,346 quads.
 - **Why so little.** With a level distance of 512 and the far plane at 1,024 blocks, only level 1 is drawn besides level 0. Where a level begins, one of its columns is as wide on screen as one block seen 256 blocks away, 4.5 pixels of the benchmark's window, at any level (a calculation). The rules will differ more once the horizon is farther: session 3 photographs them then.
+- **Trunks.** You then saw that the rule that thins trees takes the trunk away, and asked for a mix: that rule seen from the sky, a finer one than the rule as built seen from the ground. A trunk is one column of the four, so "at least two" drops it, and the crown is left in the air.
+- **A variant that keeps them** (commit `69eb71e`, `thinTrees=leaves`): only leaves need two of the four, and a trunk stays under the rule as built. Four plays of the scene: `lod-kl-ld512`, `lod-kl-ld256`, `lod-kl-l1` and `lod-kl-l2`. With level 1 forced the trunks are back, two blocks wide, and the wood keeps its gaps, from the ground and from above alike: from above a trunk stands under its crown whatever the rule. Pixels that differ from level 0 alone, in the views along, from above and low:
+
+| | Level 1 forced | A level distance of 512 | 256, along |
+|---|---|---|---|
+| As built | 20,812, 33,779 and 9,068 | 3,762, 5,525 and 1,141 | 22,192 |
+| Whole trees need two | 18,344, 29,805 and 7,872 | 3,539, 5,365 and 1,169 | 20,217 |
+| Only leaves need two | 18,922, 30,271 and 8,137 | 3,487, 5,031 and 1,030 | 22,345 |
+
+- **From level 2 up the variant is no better than the rule as built.** A coarser span that holds a trunk is not marked as a tree, so it takes the crown above the trunk with it, and at four blocks wide almost every column of a wood holds a trunk. The picture with level 2 forced shows the wood closed again, and at a level distance of 256, where level 2 is in sight, it is as far from level 0 alone as the rule as built.
+- **Proposed, and not built:** leaves always need two of the four; a trunk is kept at level 1 and thins with the leaves from level 2 up. Where level 2 begins a real trunk is 1.1 pixels wide at a level distance of 512, and 2.2 where level 1 begins (a calculation), so a trunk dropped from level 2 on is hardly seen to go. What that looks like beyond 1,024 blocks no picture shows yet.
+- **A rule chosen by where the camera is** was set aside. The rule is applied when a chunk's columns are built, not when they are drawn. Two rules would mean holding levels 1 to 4 twice, 33 MB of heap and 48 MB of Metal memory more in the flight, and a wood that changes shape as the camera climbs.
+- In the scene the variant's levels above 0 take 12,405 KB of heap, against 12,561 as built, and level 0 has 0.1% more spans. It was not flown.
+
