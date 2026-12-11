@@ -497,3 +497,10 @@ With `javap -c`.
 - The spyglass: `20261211-192249-lod-stripzoom`, `20261211-192351-lod-stripzoom-tint`, `20261211-192454-lod-stripzoom-off-tint` and `20261211-192556-lod-stripzoom-walkall`.
 
 The logs are in `run/bench/results/`, and the 83 pictures in `run/screenshots/phase-2/session-4/` under the same names, with a page that sets them side by side, `index.html`, in Spanish: whole pictures at the game's own size, switched in place. Git ignores `run/`, so all of these exist only on the dev Mac.
+
+### After the session: your answers, 2026-12-11
+
+- **The rule for trees stands.** You kept it as decided. You said again that a player whose Mac can take it must be able to have the land block by block. That is row 16 of the open decisions in PLAN.md: the level distance can be raised in the settings up to all land at level 0, and at level 0 nothing is merged, so every tree is drawn as it stands. The setting comes in phase 5, session 3; until then the debug switch `levelDistance` does it. What it costs on the strip is above: level 0 alone drew 0.97 to 1.93 million quads a view with the pass at 2.40 to 3.47 ms of GPU time, where the default drew 0.28 to 0.41 million at 0.89 to 1.35 ms, and the dev Mac held 120 frames per second with both.
+- **The LOD reaches 4,096 blocks.** Decided; it is row 19 of the open decisions. You said memory is not a reason to make it shorter: a player who has explored a great deal accepts that the world weighs more, and Olivine is to tell the player what a world can come to weigh, with the figures found.
+- **The figures so far**, as land is kept today, with five levels for every chunk. Measured on the strip: 12.7 KB of Metal memory and 13.7 KB of heap for each chunk held. Worked out from that: 2.5 GB and 2.7 GB for a whole circle of 4,096 blocks, which is 205,900 chunks, and 3.5 GB of Metal memory at the benchmark's figures. Nothing is known yet of what a world weighs on disk; phase 3 writes the files.
+- **Not said, and assumed until you say:** that a cap on memory stays and the player can raise it, and that the figures are shown in the README and beside the settings. Both are in STATUS.md, "Yours to say".
