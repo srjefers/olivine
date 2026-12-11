@@ -56,11 +56,16 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	 * One place the driver goes to and waits at.
 	 *
 	 * @param shot whether SHOTS takes a screenshot here
+	 * @param use whether the use key is held down here, which looks through a spyglass the player holds
 	 * @param commands run on the server once the chunks here have settled
 	 */
-	record Stop(String name, Route.Pose pose, boolean shot, String... commands) {
+	record Stop(String name, Route.Pose pose, boolean shot, boolean use, String... commands) {
 		Stop(String name, Route.Pose pose) {
 			this(name, pose, true);
+		}
+
+		Stop(String name, Route.Pose pose, boolean shot, String... commands) {
+			this(name, pose, shot, false, commands);
 		}
 	}
 
@@ -386,6 +391,13 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 		Stop stop = this.stops.get(this.stopIndex);
 		place(mc.player, stop.pose(), true);
+		if (mc.player.getAbilities().mayfly && !mc.player.getAbilities().flying) {
+			// A scene took the player out of spectator mode, and a player who does not fly falls.
+			mc.player.getAbilities().flying = true;
+			mc.player.onUpdateAbilities();
+		}
+		// Held down, the key uses what the player holds for as long as the stop lasts, as a finger on the mouse would.
+		mc.options.keyUse.setDown(stop.use());
 		if (this.afterSettleTicks == 0
 			&& (!this.chunksSettled(mc, 60, 40, 20 * 90, true) || !lodIdle.getAsBoolean() && this.settleTicks < 20 * 90)) {
 			return;

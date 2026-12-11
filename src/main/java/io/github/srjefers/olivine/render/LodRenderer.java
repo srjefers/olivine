@@ -134,6 +134,14 @@ public final class LodRenderer implements MainPass.Drawer {
 	public static final int LEVEL_DISTANCE =
 		Math.max(MIN_LEVEL_DISTANCE, Integer.getInteger("olivine.debug.levelDistance", MIN_LEVEL_DISTANCE));
 	/**
+	 * The level distance is for a view this wide from top to bottom, the
+	 * game's default, as the tangent of half of it. A narrower view shows far
+	 * land larger, and the level distance grows by as much.
+	 */
+	private static final float REFERENCE_VIEW = (float) Math.tan(Math.toRadians(70.0 / 2.0));
+	/** Debug: with {@code -Dolivine.debug.zoom=off} the level is picked by distance alone, whatever the view. */
+	private static final boolean FOLLOW_ZOOM = !"off".equalsIgnoreCase(System.getProperty("olivine.debug.zoom", "on"));
+	/**
 	 * The chunks the server sends reach less than this many blocks beyond the
 	 * render distance (ChunkTrackingView.isWithinDistance). Out to there the
 	 * game may draw real terrain, and a coarser level stands higher than the
@@ -181,6 +189,8 @@ public final class LodRenderer implements MainPass.Drawer {
 	private long frameNumber;
 	/** A section of each level is split into its four when it is nearer than this, squared. */
 	private final float[] splitSquared = new float[ChunkColumns.LEVELS];
+	/** How many times larger the frame in hand shows far land than the reference view does; 1 at the least. */
+	private float zoom = 1.0F;
 	// The camera and the limits of the frame in hand.
 	private double cameraX;
 	private double cameraZ;
@@ -302,7 +312,7 @@ public final class LodRenderer implements MainPass.Drawer {
 
 	/** For the debug log: the sections and quads held of each level, and those the last frame drew. Render thread. */
 	public String levelsNow() {
-		StringBuilder text = new StringBuilder("level distance " + LEVEL_DISTANCE);
+		StringBuilder text = new StringBuilder("level distance " + LEVEL_DISTANCE + " zoom " + String.format("%.2f", this.zoom));
 		if (FORCE_LEVEL >= 0) {
 			text.append(", level ").append(FORCE_LEVEL).append(" forced");
 		}
@@ -552,8 +562,13 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.clipSquared = clipRadius * clipRadius;
 		this.farSquared = camera.depthFar * camera.depthFar;
 		float loaded = renderDistance * 16 + LOADED_MARGIN;
+		// In a perspective projection this entry is one over the tangent of half the view's height. Through the
+		// spyglass the view is a tenth as high, far land shows about eleven times larger, and so would its columns:
+		// each level then reaches that much farther, and land looked at through it keeps its shape. A view wider
+		// than the reference shows land smaller, and the level distance stays as it is.
+		this.zoom = FOLLOW_ZOOM ? Math.max(1.0F, camera.projectionMatrix.m11() * REFERENCE_VIEW) : 1.0F;
 		for (int level = 1; level <= TOP_LEVEL; level++) {
-			float split = Math.max((float) LEVEL_DISTANCE * (1 << (level - 1)), loaded);
+			float split = Math.max(LEVEL_DISTANCE * this.zoom * (1 << (level - 1)), loaded);
 			if (FORCE_LEVEL >= 0) {
 				split = level > FORCE_LEVEL ? Float.POSITIVE_INFINITY : loaded;
 			}
@@ -798,7 +813,8 @@ public final class LodRenderer implements MainPass.Drawer {
 			info.put("lod_drawn", "frames=" + this.recordedFrames + " sections_mean=" + this.recordedSections / frames
 				+ " draws_mean=" + this.recordedDraws / frames + " draws_max=" + this.mostDraws
 				+ " quads_mean=" + this.recordedQuads / frames + " quads_max=" + this.mostQuads);
-			StringBuilder levels = new StringBuilder("level_distance=" + LEVEL_DISTANCE + " force_level=" + FORCE_LEVEL);
+			StringBuilder levels = new StringBuilder(
+				"level_distance=" + LEVEL_DISTANCE + " follow_zoom=" + FOLLOW_ZOOM + " force_level=" + FORCE_LEVEL);
 			for (int level = 0; level < ChunkColumns.LEVELS; level++) {
 				levels.append(" L").append(level).append("=held ").append(this.heldSections[level]).append(" sections ")
 					.append(this.heldQuads[level]).append(" quads, drawn ")

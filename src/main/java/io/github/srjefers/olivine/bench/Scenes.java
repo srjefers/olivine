@@ -20,6 +20,7 @@ final class Scenes {
 			case "platforms" -> platforms();
 			case "end" -> end();
 			case "levels" -> levels();
+			case "zoom" -> zoom();
 			default -> List.of();
 		};
 	}
@@ -53,16 +54,41 @@ final class Scenes {
 	 * from where the walk began.
 	 */
 	private static List<BenchDriver.Stop> levels() {
-		List<BenchDriver.Stop> stops = new ArrayList<>();
-		for (int degrees = 0; degrees <= 108; degrees += 12) {
-			stops.add(new BenchDriver.Stop("walk-" + degrees, Route.at(degrees * Route.LOOP_TICKS / 360), false));
-		}
+		List<BenchDriver.Stop> stops = walk();
 		// From the route's own height, along the land that was walked.
 		stops.add(new BenchDriver.Stop("levels-along", new Route.Pose(640.0, 160.0, 0.0, 25.0F, 10.0F), true));
 		// From higher up, looking down on it.
 		stops.add(new BenchDriver.Stop("levels-high", new Route.Pose(640.0, 300.0, 0.0, 27.0F, 22.0F), true));
 		// From 30 blocks over the ground, which is 69 high here, with the land's outline against the sky.
 		stops.add(new BenchDriver.Stop("levels-low", new Route.Pose(640.0, 100.0, 0.0, 25.0F, 2.0F), true));
+		return stops;
+	}
+
+	/** The walk of the scene levels: a third of the route, so that the LOD has the land along it. */
+	private static List<BenchDriver.Stop> walk() {
+		List<BenchDriver.Stop> stops = new ArrayList<>();
+		for (int degrees = 0; degrees <= 108; degrees += 12) {
+			stops.add(new BenchDriver.Stop("walk-" + degrees, Route.at(degrees * Route.LOOP_TICKS / 360), false));
+		}
+		return stops;
+	}
+
+	/**
+	 * The land of the scene levels, looked at through a spyglass, which
+	 * shows it about eleven times larger. A spectator cannot use an item,
+	 * so the player goes to creative mode first and is handed one. The first
+	 * shot looks at land 450 to 1,000 blocks away and the second at land
+	 * from 570 blocks to the edge of what was walked; one more is taken from
+	 * the same place without the spyglass.
+	 */
+	private static List<BenchDriver.Stop> zoom() {
+		List<BenchDriver.Stop> stops = walk();
+		Route.Pose near = new Route.Pose(640.0, 160.0, 0.0, 25.0F, 8.0F);
+		stops.add(new BenchDriver.Stop("hands", near, false,
+			"gamemode creative @a", "item replace entity @a weapon.mainhand with minecraft:spyglass"));
+		stops.add(new BenchDriver.Stop("zoom-near", near, true, true));
+		stops.add(new BenchDriver.Stop("zoom-far", new Route.Pose(640.0, 160.0, 0.0, 25.0F, 6.0F), true, true));
+		stops.add(new BenchDriver.Stop("zoom-none", near, true));
 		return stops;
 	}
 
