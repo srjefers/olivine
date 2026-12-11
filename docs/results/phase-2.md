@@ -74,3 +74,104 @@ Phase 2 is not closed by this session: three sessions are left, and its exit cri
 ### Pictures and logs
 
 The logs are `run/bench/results/<play>-lod.log`. The pictures are in `run/screenshots/phase-2/`: `try1-tint-*` from the first play, `try2-*` and `try3-*` from the second and third, `stress16-*` and `stress16noseams-*` from the last two. In `try2`, `try3` and the two `stress16` sets the picture `levels-high` was taken from y 230, inside the clouds; the scene as committed takes it from y 300. Git ignores `run/`, so all of these exist only on the dev Mac.
+
+## Session 2, 2026-12-11: the levels measured
+
+**Where it stands.** The levels are measured: 14 clean flights and one disturbed, 30 plays of the scene `levels` and 3 of the fixed viewpoints, all on mains power with the screen unlocked. The two choices you left open are put to you with pictures: the level distance, and the rule by which four columns become one. Neither is changed in the code, which still has 256 blocks and the rule as built.
+
+The work is three commits of debug switches on `jefers/phase-2-levels`: `31c701f`, `f00864e` and `7cd715d`. Without a switch nothing changes, and session 1's check program passes on each. Nothing is pushed.
+
+### How far level 0 can reach
+
+One flight at each level distance, and at 512 the middle of three. "Level 0 alone" is a level distance of 4,096, more than the far plane's 1,024 blocks. At 128, level 1 begins at 240 blocks, the edge of the loaded chunks.
+
+| Level distance | Quads per frame | Of them at levels 0, 1, 2, 3 | The pass's GPU time, and at p99 | The frame's GPU time, busy | The LOD on the render thread | Frames per second | Frame time, and at p99 | Hitches |
+|---|---|---|---|---|---|---|---|---|
+| 128 | 213,884 | 115,782, 26,061, 49,089, 22,950 | 0.76 ms, 1.01 | 3.84 ms | 0.035 ms | 120.0 | 8.24 ms, 9.49 | 1 |
+| 256, as in the code | 313,730 | 124,376, 89,611, 99,742, 0 | 1.01 ms, 1.44 | 4.05 ms | 0.040 ms | 120.0 | 8.24 ms, 9.50 | 0 |
+| 384 | 414,341 | 188,624, 159,317, 66,400, 0 | 1.26 ms, 1.73 | 4.27 ms | 0.046 ms | 120.0 | 8.26 ms, 9.51 | 0 |
+| 512 | 512,279 | 256,271, 256,008, 0, 0 | 1.47 ms, 1.84 | 4.46 ms | 0.051 ms | 120.0 | 8.24 ms, 9.51 | 1, 0 and 1 |
+| 768 | 637,093 | 462,717, 174,375, 0, 0 | 1.71 ms, 2.28 | 4.61 ms | 0.057 ms | 120.0 | 8.24 ms, 9.51 | 0 |
+| Level 0 alone | 806,556 | all at level 0 | 2.03 ms, 2.70 | 4.94 ms | 0.067 ms | 120.0 | 8.26 ms, 9.50 | 2 |
+| Session B: level 0 alone, before the levels were built | 806,152 | all at level 0 | 1.96 ms, 2.66 | 4.84 ms | 0.06 ms | 120.0 | 8.50 ms, 9.26 | 0, 2 and 1 |
+
+- **Frames.** No level distance costs a frame on the dev Mac. Every flight ran at 120.0 frames per second, because the display holds the game there, with level 0 alone as much as with 128.
+- **GPU time follows the quads.** Over the six single flights the pass takes about 0.34 ms plus 2.14 ms for each million quads, and no flight is more than 0.04 ms off that line. The three flights at 512 took 1.46 to 1.47 ms, 1.83 to 1.93 at p99, with 512,047 to 512,283 quads.
+- **The gate of 0.5 ms** for the pass (DESIGN.md, section 4) is met at no distance: the pass takes 1.5 times the gate at 128, twice at 256, three times at 512 and four times with level 0 alone. By the line above it would take about 76,000 quads a frame. The level distance alone cannot meet it; it is judged in session 4.
+- **So neither measure picks a distance.** The frame rate allows all of them and the GPU gate allows none. The three flights were flown at 512, the shortest distance at which I could not tell the far land from level 0 alone in the pictures.
+- **What the pictures show**, with the rule as built, in crops at full size of land 300 to 1,000 blocks away. At 768 and 512 I could not tell the land from level 0 alone. At 384 the far wood is a little denser. At 256 the woods are darker and closed, the trees wider and the skyline lumpier; the outline of the land holds. At 128 the land is plainly made of blocks of four and eight.
+- **A calculation, not a measurement.** Where a level begins, one of its columns is 2,285 pixels divided by the level distance wide, on the benchmark's window with a field of view of 70: 17.9 pixels at 128, 8.9 at 256, 6.0 at 384, 4.5 at 512 and 3.0 at 768.
+- **Beyond 1,024 blocks nothing was flown**, since the far plane is not raised yet. What the flights do show: the ring from 512 to 1,024 blocks takes 256,000 quads a frame at level 1 and 100,000 at level 2. Each level beyond covers a ring twice as wide with columns twice as wide, so about as many columns again. What the horizon costs at each level distance is for session 3 to fly.
+
+### How four columns become one
+
+Five rules, on the same land. The fifth was added after looking at the first four: what the rule as built changes most is the woods.
+
+| Rule | Switch | Quads per frame | The pass's GPU time, and at p99 | Quads held at levels 1 to 4 | Heap above level 0 | Building a chunk's levels |
+|---|---|---|---|---|---|---|
+| Solid where any of the four is: as built | none | 313,730 | 1.01 ms, 1.44 | 2.77 million | 33.2 MB | 0.11 ms |
+| Where at least two are | `mergeAtLeast=2` | 303,054 | 0.99 ms, 1.25 | 2.72 million | 33.0 MB | 0.10 ms |
+| Where at least three are | `mergeAtLeast=3` | 261,437 | 0.87 ms, 1.20 | 2.18 million | 31.9 MB | 0.08 ms |
+| One of the four stands for all | `mergeAtLeast=0` | 290,161 | 0.96 ms, 1.44 | 2.29 million | 21.3 MB | 0.02 ms |
+| Any of the four, but trees need two | `thinTrees=true` | 299,045 | 0.98 ms, 1.40 | 2.66 million | 33.0 MB | 0.10 ms |
+
+One flight each at a level distance of 256; every one ran at 120.0 frames per second. At 512 the rule as built draws 512,279 quads in 1.47 ms and "at least two" 499,915 in 1.45 ms. The rules cost about the same, so the pictures decide.
+
+**What the pictures show.** Each rule was photographed at a level distance of 256, and with all far land forced to level 1, 2 and 3, against the same land at level 0.
+
+- *Any of the four.* Nothing is lost and the ground is clean, but everything grows: a wood becomes one dark mass with no ground between the trees.
+- *At least two.* The woods keep their gaps and look like the land at level 0. Dirt and stone show on slopes where grass or snow should: a column that stands higher than the new top votes with its side, not with its top. Anything thinner than half a column is lost, a pillar one block wide at level 1.
+- *At least three.* The woods are mostly gone and the slopes are brown. It loses too much.
+- *One of the four.* About as dense as "at least two", with more specks, and a green stripe down the wall at the edge of the land: a span of level 0 is sure of its colour only where it begins.
+- *Any of the four, but trees need two.* The woods keep their gaps as with "at least two", and the ground is as clean as with the rule as built. Land and anything built are never lower or thinner than they really are; only leaves and logs thin out. A trunk alone in its four columns is lost at level 1, so far trees can stand without one.
+
+**What the fifth rule needs in the code.** Level 0 ends a span of a tree where the tree ends, in sight or not, and marks it, so that the ground under a tree never thins with it. That adds 0.3% to the spans of level 0 in the scene. A coarser span keeps the mark only when every span it was made of had it. Leaves and logs are the game's block tags `LEAVES` and `LOGS`, read in the 26.4-rc-1 jar.
+
+**What none of the other rules was checked for.** Holes. The seam walls close a border because a coarser column covers at least what the finer ones under it do. That holds for the rule as built and, with the fifth rule, for everything but trees. I saw no hole in the crops; no program counted them. Session 1's check program tests the rule as built and fails the others by design.
+
+**What other mods' pages say.** A helper read, on 2026-12-11, the store pages of LOD mods other than Distant Horizons: Voxy, Neopoculus, Eminus, Ecstatic and WorldFarView on Modrinth, and FarPlaneTwo, LODistance and CWG Far Plane View on CurseForge. No repository, code or shader was opened. None of those pages says by which rule several blocks become one. What they do say: Voxy numbers its levels and makes the coarser ones by "mipping" sections; Neopoculus lowers detail in five steps, keeps the nearest ring at full block resolution and has a setting for how much distant vegetation is drawn; Eminus has a "detail distance" in which each step doubles how far the finer detail reaches; LODistance keeps real shapes near and has a "3D detail distance". So a distance for full detail that the player can set is common, and one mod treats far vegetation apart from the land.
+
+### With five levels: memory and the workers
+
+From the flight at 256; the other flights with the rule as built agree to the last digit shown.
+
+- **Columns.** 99.8 MB of heap for 7,352 chunks, 13.9 KB per chunk: 66.6 MB for level 0 and 33.2 MB for the four levels above it. Levels that each held a quarter of the one below would add a third; these add a half.
+- **Quads held.** 7.08 million in 736 sections, against 4.31 million in 520 with level 0 alone: 4.31 million at level 0, 2.05 at level 1, 0.58 at level 2, 0.11 at level 3 and 0.02 at level 4. The arena is 128 MB, up from 80 MB, and no mesh was refused. Metal's allocated memory peaks at 791 MB, against 743 MB in session B.
+- **Footprint.** It peaks between 4,715 and 4,851 MB in the flights with the rule as built, against 4,501 to 4,640 MB in session B's three.
+- **Building a chunk** takes 0.66 to 0.70 ms, of which about 0.1 ms is the four coarser levels. It was 0.61 ms with level 0 alone.
+- **Meshing a section** takes 1.4 ms at level 0, 2.4 ms at level 1, 2.7 ms at level 2, 1.4 ms at level 3 and 1.2 ms at level 4.
+- **A coarser section is meshed many times.** The flight makes 15,485 meshes of level 0 and 3,813, 1,643, 555 and 134 of levels 1 to 4, for 148, 48, 16 and 4 sections: 26 to 35 meshes for each coarser section, as its chunks arrive. That is 15 s of the workers' time for the levels above 0, beside 22 s for level 0, in a flight of four minutes with its lap.
+
+### The slowest mesh
+
+Session 1 saw one section take 43 ms. The log now says what the slowest mesh was, and the slowest without a world's first thousand.
+
+- In 13 of the 14 clean flights the slowest mesh is one of the first 431, and in 12 of them one of the first 127: 15 to 67 ms on the clock, of which 1 to 15 ms are the worker's own CPU time. The worker mostly waits: the game is loading the world on every core, and the workers run in the utility class. The code is also not compiled yet. In one flight the second mesh spent 7 ms taking the arena's first block of memory.
+- After the first thousand, the slowest mesh of a flight takes 8 to 15 ms on the clock and 2 to 9 ms of CPU time, in the eight flights that recorded it. Seven of the eight are sections of levels 1 to 3, and one is of level 0.
+
+Nothing in it needs fixing now. A mesh that is late shows as land that stays coarser for a moment, never as a missing frame.
+
+### The fixed viewpoints, without the tint
+
+Photographed at level distances of 256 and 512 and with level 0 alone. Terrain, the three animals, water and clouds hide the LOD as before, and the LOD shows behind them. Little far land is in view at these four places: between 256 and level 0 alone, 37 to 25,600 of 4.1 million pixels differ by more than 3%, moving clouds and water included. The game stood at 120 frames per second at each.
+
+### Put to you
+
+1. **The level distance.** Assumed until you say: 256, as in the code. Recommended: 512. It is the shortest distance at which the far land looked to me like level 0 alone, it costs 0.46 ms of GPU time more than 256 in this benchmark, and no frames. It should be flown again once the far plane is raised, and it is a natural setting for the player in phase 5.
+2. **How four columns become one.** Assumed until you say: as built. Recommended: any of the four, but trees need two. It keeps what you asked for, land that is never lower or thinner than it is, and gives back the look of the woods, at the cost of the rule as built.
+3. **What judges the LOD's GPU cost**, carried from session A, and whether the dev Mac's frame rate is enough for "without costing frames". Both stand as they were.
+
+### Also seen
+
+- **One flight was disturbed**, `20261211-102627-lod-k0-ld256`: 72 to 117 frames per second, and a chunk took 8.6 ms to build where 0.7 is usual, so something else was using the Mac. The launch then took two hours to end. It was flown again and does not count.
+- **Levels 1 and 2 hold more quads than their share.** Level 1 holds 48% of level 0's quads and level 2 13%, where a quarter and a sixteenth would follow the count of columns.
+- **The queue of launches** used for these flights is a script outside the repository. It checks the power source and the screen lock before each launch, which `bench/bench.sh` still does not.
+
+### Runs and pictures
+
+- Level distances, one flight each: `20261211-094110-lod-ld128`, `20261211-092131-lod-ld256`, `20261211-092543-lod-ld384`, `20261211-092935-lod-ld512`, `20261211-093326-lod-ld768` and `20261211-093718-lod-ld4096`.
+- The three at 512: `20261211-124620-lod-ld512`, `20261211-125012-lod-ld512` and `20261211-125404-lod-ld512`.
+- Rules at 256: `20261211-101844-lod-k2-ld256`, `20261211-102235-lod-k3-ld256`, `20261211-124002-lod-k0-ld256` and `20261211-130746-lod-kt-ld256`. At 512: `20261211-125756-lod-k2-ld512`.
+- The scene and the viewpoints: the logs named `lod-ld<distance>`, `lod-ld<distance>tint`, `lod-k<rule>-l<level>`, `lod-k<rule>-ld256` and `lod-views-ld<distance>`, where the rule is 1, 2, 3, 0 or `t` for the trees.
+
+The logs and raw files are in `run/bench/results/`. The 102 pictures are in `run/screenshots/phase-2/session-2/` under the same names, with a page, `index.html`, that sets them side by side with the tables. Git ignores `run/`, so all of these exist only on the dev Mac.
