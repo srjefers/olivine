@@ -310,3 +310,190 @@ With `javap -c`, for the far plane and the zoom.
 - The height dump: `20261211-151314-lod-scan`.
 
 The logs are in `run/bench/results/`, and the 21 pictures in `run/screenshots/phase-2/session-3/` under the same names. Git ignores `run/`, so all of these exist only on the dev Mac.
+
+
+## Session 4, 2026-12-11: the far plane's side effects, and a strip of land out to the LOD's end
+
+**Where it stands.** Three of the session's four parts are done. The pictures that risk 6 asks for were taken with the far plane raised, and nothing was seen broken. A scene now travels a strip of land 4,600 blocks long, so there is land out to where the LOD ends, and levels 2 and 3 have been seen in the game. On that strip the rule for trees was photographed beside trees kept solid and beside level 0 alone, and the spyglass was measured. The flights were not flown. The tool summarised the conversation while the plays of the strip were running, so the session finished that step and stopped, as rule 3 of the sessions says. The flights are session 5 now, the VRAM cap is session 6, and the table in the plan is corrected.
+
+The work is two commits on the branch `jefers/phase-2-levels`, after `4ae3789`. Each builds. Nothing is pushed.
+
+| Commit | What |
+|---|---|
+| `b6d469e` | Step 12: scenes for the far plane's pictures and for a strip of far land |
+| `39d6a57` | The strip's views stay under the clouds, and two look at its wood from the ice |
+
+### What was built
+
+All of it is in the benchmark's driver, for looking and for measuring. In the mod's own code only `Lod.install` changed: it hands the driver two things, whether the capture has chunks waiting and a call that writes the LOD's state to the log.
+
+- **Two options for a play.** `-Polivine.bench.improvedTransparency=true` and `-Polivine.bench.improvedFog=false` set those options after the Fancy preset. The driver stops a play whose options changed when it started, so such a play needs `bench/bench.sh prepare` with the same property before it, and a plain `prepare` after it to put the options back.
+- **Stops.** A stop of a scene can show the HUD. The hand needs it: the game does not draw the hand while the HUD is hidden. A stop can also be one that is only passed through: it waits for the chunks around it and for the capture to have taken them, and moves on.
+- **A lap before the fixed viewpoints.** `bench/bench.sh shots <variant> -Polivine.bench.prelap=true` flies the route's lap before the first viewpoint, so the LOD of the whole route is behind each picture.
+- **What the log says at a picture.** The frames per second over the three seconds the camera stood there, the LOD's time on the render thread and the far plane. The renderer writes its state line as the camera arrives and again as it leaves, so the pass's GPU time in the second line covers the frames stood there.
+- **Four scenes.**
+  - `far`: the walk of the scene `levels`, then the hand with a pickaxe and the HUD shown, then the world border set 20 blocks from the camera, looked at along the wall and up it.
+  - `nether`: one picture in the Overworld, then one in the Nether.
+  - `strip`: a walk due east from 640 to 4,864 blocks along z = 0, in stops 192 blocks apart that are only passed through, then six pictures: back along the strip from over the hills at its end, back at its wood from two places over the ice, and east from where the walk began, from three heights.
+  - `stripzoom`: the same walk, then two pictures through the spyglass from where the walk began and one without it.
+- **The archived world is longer.** `bench/bench.sh extend -Polivine.bench.scene=strip` generated the strip's chunks, once: the archive has 29,225 chunks and 232 MB, where it had 132 MB. The world as it was is copied in `run/bench/world-before-session-4`.
+
+### The far plane's side effects
+
+Every play was on mains power with the screen unlocked. In each one the log says the LOD started, where it should, and all the pictures were taken; no worker failed.
+
+**Where the far plane is**, read from the frame's own camera state at each picture:
+
+| Play | Far plane |
+|---|---|
+| The LOD drawn | 4,608 |
+| The LOD drawn with `lodDistance=0` | 1,024 |
+| In the Nether, where the log says "LOD inactive (the Nether is not covered)" | 1,024 |
+| Improved Fog off, where the log says "The LOD is not drawn while Improved Fog is off" | 1,024 |
+| Without Olivine | 1,024 |
+
+In the play of the scene `nether` the plane is 4,608 at the picture in the Overworld and 1,024 at the one in the Nether, so it comes back when the LOD stops being drawn. With Improved Fog off the renderer draws no section.
+
+**What was looked at.** Each pair is the far plane raised against `lodDistance=0`, in both transparency modes. The pictures were looked at whole at a third or a quarter of their size, and where the counts or the eye found a difference, in crops at full size.
+
+- **The hand**, a pickaxe held in creative mode with the HUD shown. The hand, the hotbar and the crosshair are the same. 3,844 of 4,096,000 pixels differ with the game's transparency and 10,174 with Improved Transparency, and none is on the hand: they are on the edges of clouds and at the far corner of the LOD's land, which the plane at 1,024 cuts. The game's tutorial toast is in these pictures, because the player is in creative mode.
+- **The world border**, 20 blocks from the camera. Along the wall, it ends at the same place in all four pictures and the LOD shows through it. Looking up it, its top edge is by the sun in all four; with the plane raised the wall is 4,608 blocks tall instead of 1,024, which from 20 blocks away moves that edge by less than a degree. The wall's stripes move, so the counts of pixels between any two of these pictures, 824,414 to 1,282,829, say nothing.
+- **The four fixed viewpoints**, after a lap, beside the same viewpoints without Olivine. At `terrain` and `water` the three pictures look the same. They differ in the water, whose texture moves, and in an animal that walked. At `terrain` two plays differ by 54,000 to 180,000 pixels whatever is compared, two without Olivine included, and at `water` by 2,300 to 64,000, so those counts say nothing about the far plane. At `clouds` and `entities` the one difference is the one that was wanted: the land straight ahead beyond 1,024 blocks, which the game's plane cuts out of the middle of the horizon, is whole. The clouds are the same, and the golem, the cow and the sheep stand in front of the LOD.
+- **Improved Transparency.** With it on, each of the above looks as it does with it off. No viewpoint has the LOD seen through a cloud or through water from above, so that case was not looked at.
+- **Not looked at:** rain and snow, the sky at night, and the game's own cull frustum, which reaches 4,608 blocks too. The game loads nothing beyond the render distance, so a longer frustum should cost it nothing; that is reasoned, and a flight with `lodDistance=0` beside one without is session 5's.
+
+**What the raised plane adds to the pass**, at the four viewpoints, in the benchmark's world, where land ends about 1,470 blocks away:
+
+| Viewpoint | Quads drawn, plane raised | With `lodDistance=0` |
+|---|---|---|
+| terrain | 692,603 | 565,163 |
+| water | 602,051 | 447,818 |
+| clouds | 607,588 | 470,663 |
+| entities | 493,416 | 413,110 |
+
+That is 19 to 34% more. A plane cuts the LOD straight across the view at 1,024 blocks; the circle lets through what is beyond, out to the corners.
+
+### Land out to the LOD's end
+
+**The strip.** From west to east: a snowy spruce wood where the walk begins, a frozen sea with ice spikes, a snowy rise with a wood between 1,000 and 1,600 blocks along it, more ice, and green hills 100 to 180 blocks high at its end. After the walk the LOD holds 7,764 chunks, a band some 4,600 blocks long and a little over 400 wide. It is not a horizon: the land ends in straight edges on both sides. The whole circle cannot be filled before phase 3 keeps land from one play to the next.
+
+**What a view draws**, in the play `20261211-191659-lod-strip`. Every stop stood at 120.0 frames per second.
+
+| View | Sections | Quads drawn | Level 0 | Level 1 | Level 2 | Level 3 | Pass, GPU ms | LOD, render thread ms |
+|---|---|---|---|---|---|---|---|---|
+| `strip-west`, back from over the hills | 96 | 410,160 | 169,468 | 146,352 | 71,135 | 23,205 | 1.24 | 0.07 |
+| `strip-far`, 1,850 to 2,450 blocks from the wood | 86 | 403,784 | 264,807 | 55,559 | 75,878 | 7,540 | 1.35 | 0.07 |
+| `strip-mid`, 1,150 to 1,750 from it | 90 | 412,611 | 203,339 | 172,182 | 35,798 | 1,292 | 1.29 | 0.07 |
+| `strip-along`, east from the start | 92 | 282,317 | 122,020 | 71,013 | 64,476 | 24,808 | 0.92 | 0.07 |
+| `strip-high`, the same from y 185 | 90 | 281,018 | 120,740 | 71,013 | 64,476 | 24,789 | 0.93 | 0.07 |
+| `strip-low`, the same from y 100 | 90 | 299,134 | 124,812 | 72,043 | 74,359 | 27,920 | 0.89 | 0.06 |
+
+- Levels 2 and 3 are drawn, for the first time in the game at this level distance: 8 to 10 sections of level 2 and 2 to 8 of level 3, between them 37,000 to 102,000 quads. Level 4 is never drawn.
+- **What is held.** 5,574,872 quads in 96 MB of Metal memory and 106,155 KB of heap for the columns: 12.7 KB and 13.7 KB a chunk. By level, sections and quads: 582 and 3,337,141 at level 0, 148 and 1,671,299 at level 1, 38 and 419,522 at level 2, 20 and 115,600 at level 3, 10 and 31,310 at level 4. Level 1 has half of level 0's quads, as in the benchmark, and each level above it about a quarter of the one below.
+- **The walk.** It looked at 146 to 162 sections and left 4 to 14 of them with everything under them. With `walkAll`, `20261211-192139-lod-strip-walkall`, it looked at 186 to 274. The LOD's time on the render thread was 55 to 72 µs against 71 to 88, and the play with the tint, which is the same code as the first, had 68 to 98. So the strip does not show what the walk saves: nearly all of a strip is in view when the camera looks along it.
+- **Held back, and borders seen from the coarser side:** 0 and 0 at every picture of every play. The camera stands still at a picture and every mesh has come. In a flight these were not read.
+
+### The trees on the strip
+
+Three plays of the scene `strip`: the rule for trees as built, `20261211-191659-lod-strip`; trees kept solid, `20261211-191809-lod-strip-solid`; and level 0 alone, `20261211-191919-lod-strip-l0`. A fourth has the tint, `20261211-192030-lod-strip-tint`. In `strip-far` the wood on the rise is at levels 2 and 3, in `strip-west` at level 3, and in `strip-mid` at levels 0 and 1 with its top at level 2.
+
+Pixels that differ from level 0 alone, of 4,096,000, by `bench/diff_shots.py`. The last column is the play with `walkAll` against the first play: the same picture twice.
+
+| View | The rule for trees | Trees kept solid | The same picture twice |
+|---|---|---|---|
+| `strip-west` | 21,135 | 20,576 | 1,798 |
+| `strip-far` | 25,942 | 25,171 | 1,320 |
+| `strip-mid` | 24,363 | 18,920 | 7,363 |
+| `strip-along` | 28,715 | 26,753 | 2,981 |
+| `strip-high` | 32,253 | 31,942 | 669 |
+| `strip-low` | 16,087 | 11,020 | 7,993 |
+
+- **The counts do not tell the two rules apart here.** In each view the two differ by less than the same picture differs from itself in another play. But the sign is the same in all six: trees kept solid are the nearer to level 0 alone, by 1 to 7% in four views and by 22 and 31% in the two where a play differs most from the next. Session 3 found the opposite, the rule for trees nearer by 5 to 15%, with levels 1 and 2 forced on the benchmark's wood from 300 to 1,000 blocks away.
+- **Looked at in crops at full size**, in `strip-far` and `strip-mid`. With either rule the far wood keeps its shape and its outline against the sky, and the two are hard to tell apart. Both have less green than level 0 alone. The wood is snowy: a coarser column's walls take the colour of its top, which is snow, where at level 0 the sides of the leaves show green. That is finding 9 of the review, which phase 4 takes with the textures. The ice spikes are thicker at levels 1 and up than at level 0, as land is by the rule.
+- **Cost.** Trees kept solid draw 3 to 6% more quads in these views, 290,433 to 433,358, and hold 5,708,711 quads against 5,574,872. They hold more at levels 1 and 2 and fewer at levels 3 and 4, as in session 3. Level 0 alone draws 969,698 to 1,928,566 quads, 2.3 to 6.4 times the rule's, with the pass at 2.40 to 3.47 ms of GPU time and the LOD at 0.17 to 0.24 ms on the render thread. It stood at 120.0 frames per second too.
+- No gap was seen at a border between levels. Nobody searched the pictures for one by program.
+
+### The spyglass on the strip
+
+Plays of the scene `stripzoom`: as built, `20261211-192249-lod-stripzoom`; with the tint, `20261211-192351-lod-stripzoom-tint`; and with the zoom not followed and the tint, `20261211-192454-lod-stripzoom-off-tint`. The camera is where the walk began and looks at the hills at the strip's end, 2,500 blocks away and more, and at the snowy rise.
+
+| View | | Sections | Quads drawn | Pass, GPU ms | LOD, render thread ms |
+|---|---|---|---|---|---|
+| The hills | the level follows the zoom | 354 | 1,486,840 | 3.26 | 0.17 |
+| The hills | it does not | 24 | 125,375 | 0.51 | 0.05 |
+| The rise | the level follows the zoom | 376 | 1,527,308 | 3.10 and 3.48 | 0.18 and 0.16 |
+| The rise | it does not | 29 | 137,930 | 0.60 | 0.05 |
+| The hills, no spyglass | | 90 | 281,038 | 0.91 | 0.07 |
+
+- Through the spyglass the zoom is 11.45 and everything drawn is level 0: the picture with the tint has none. With the zoom not followed the hills stand in columns 8 and 4 blocks wide, tinted as levels 3 and 2.
+- **What it costs.** 5.3 times the quads of the same view without it and 3.6 times the pass's GPU time. Every stop stood at 120.0 frames per second, and one at 119.8.
+- **How near that is to a whole world** is worked out, not measured. Through the spyglass the view is 11 degrees wide, which is 400 blocks at 2,048 blocks away. So the strip fills the view out to there and half of it at 4,096. With land everywhere the view would hold about a third more.
+- With `walkAll`, `20261211-192556-lod-stripzoom-walkall`, the walk looked at 746 sections where it looks at 558 and 598 and leaves 48 and 54. The LOD's time on the render thread was 0.16 to 0.17 ms, against 0.17 to 0.18.
+- In that play the pass once took 15.3 ms on the GPU, at the rise. It is the hitch that STATUS.md has open.
+
+### What 4,096 blocks cost
+
+This is for the decision that is yours, how far the LOD reaches. The first list is measured on the strip. The second is worked out from it.
+
+Measured:
+
+- With land out to the LOD's end along a strip, a view draws 0.28 to 0.41 million quads and the pass takes 0.89 to 1.35 ms of GPU time.
+- The game holds 120 frames per second in every view, through the spyglass and with level 0 alone as well, up to 1.93 million quads.
+- A chunk held takes 13.7 KB of heap and 12.7 KB of Metal memory, with its five levels.
+
+Worked out:
+
+- **A frame, with the whole horizon filled.** Looking along it, the strip is 22 degrees of the view at 1,024 blocks and 6 at 4,096, and the view is 96 degrees wide. Each level's quads, scaled from the strip's width to the whole view, give 1.0 to 1.6 million quads a frame. By session 2's line, 0.34 ms and 2.14 ms for each million, that is 2.5 to 3.8 ms of GPU time on the dev Mac. The gate there is 0.5 ms.
+- **Memory, with the whole circle visited.** A circle of 4,096 blocks is 205,900 chunks. At the strip's figures that is 148 million quads, 2.5 GB of Metal memory and 2.7 GB of heap. At the benchmark's, whose land has more faces, 198 million quads and 3.5 GB. DESIGN.md allows 768 MB and 512 MB, and the arena stops at 256 MB today.
+- The memory is that large because every level is kept for all captured land, which STATUS.md has open for the VRAM cap. Level 0 is 60% of the quads, and beyond 512 blocks it is drawn only through the spyglass.
+
+### The display's pacing, again
+
+Five of the session's plays were not paced at some of their stops, all on mains power: the first play of `far`, `lod-views-far0`, `lod-views-it` and the first two plays of the strip. The nine plays that are used for the strip were all paced.
+
+The two ways give different GPU times for the same pass. The second play of the strip, `20261211-191522-lod-strip`, and the third, `20261211-191659-lod-strip`, are the same code and the same three views from where the walk began:
+
+| View | Quads drawn | Not paced: frames per second, pass GPU ms | Paced: frames per second, pass GPU ms |
+|---|---|---|---|
+| `strip-along` | 282,315 and 282,317 | 194.4, 0.52 | 120.0, 0.92 |
+| `strip-high` | 281,016 and 281,018 | 194.3, 0.56 | 120.0, 0.93 |
+| `strip-low` | 299,132 and 299,134 | 208.0, 0.35 | 120.0, 0.89 |
+
+At the viewpoint `terrain` with `lodDistance=0`, 565,000 quads took 0.42 ms in a play that ran at 213 to 232 frames per second and 1.31 ms in one at 120, in plays that differ in the transparency mode. So a paced pass takes 1.7 to 3.1 times as long for the same work. That fits the guess in STATUS.md that the paced figures measure a GPU that runs slowly because it has little to do. It was not followed.
+
+### Read in the 26.4-rc-1 jar
+
+With `javap -c`.
+
+- `GameRenderer.renderItemInHand` draws the hand only in first person, with the player awake, not a spectator, and with `guiRenderState.isHudHidden` false. `render3dHud` clears the depth and sets the hand's projection with `setupPerspective(0.05, depthFar, …)`.
+- `WorldBorderRenderer.extract` shows the wall only when the camera is within the render distance of it, and fades it by that distance. In `prepare` the wall reaches the render distance along the ground and the far plane up and down, and its texture is stretched by the far plane as well. So the stripes should keep their size, and in the pictures they do.
+- `GraphicsPreset.apply` sets Improved Fog and Improved Transparency, so the Fancy preset puts both back.
+
+### Decided by the session, assumed until you say otherwise
+
+1. **Phase 2 has a sixth session.** Session 5 flies what session 4 did not, and the VRAM cap, the loop and the GPU limit are session 6.
+2. **The archived world keeps the strip.** Every play copies 232 MB where it copied 132. Whether a flight measures the same in it is for session 5's baseline to show; the world as it was is kept beside it.
+3. **The rule for trees stays as decided.** What the strip showed is above and in the page of pictures.
+
+### Not done
+
+- The flights: level distances of 512 and 768 and level 0 alone with the far plane raised, `walkAll`, `lodDistance=0` and a baseline. So nothing is known yet of what the level distance of 512, the zoom, the rule for trees, the walk or the far plane cost in the benchmark.
+- The counts of sections held back and of borders seen from the coarser side in a flight, and the search for gaps if there are any.
+- A whole horizon. The strip is 400 blocks wide.
+
+### Also seen
+
+- **A snowy wood turns white with distance**, with either rule: see the trees above.
+- **The LOD's land ends in straight walls** where the camera did not go, on both sides of the strip. It is the edge of captured land that STATUS.md has open for phase 4.
+- **The first views of the strip were wrong twice.** From y 300 the clouds hid the land, and no view had the wood at levels 2 and 3. They were moved and one was added, which is the second commit. The pictures of those two plays were deleted; their logs are kept.
+
+### Runs and pictures
+
+- The far plane: `20261211-184703-lod-far`, `20261211-185006-lod-far0`, `20261211-190405-lod-far-it` and `20261211-190544-lod-far0-it`.
+- The Nether and Improved Fog off: `20261211-185144-lod-nether` and `20261211-190733-lod-nofog`.
+- The fixed viewpoints after a lap: `20261211-185225-lod-views`, `20261211-185419-lod-views-far0`, `20261211-185615-baseline-views`, `20261211-185820-lod-views-it`, `20261211-190015-lod-views-it-far0` and `20261211-190210-baseline-views-it`.
+- The world made longer: `20261211-191107-extend`.
+- The strip: `20261211-191246-lod-strip` and `20261211-191522-lod-strip`, whose views were moved afterwards, then `20261211-191659-lod-strip`, `20261211-191809-lod-strip-solid`, `20261211-191919-lod-strip-l0`, `20261211-192030-lod-strip-tint` and `20261211-192139-lod-strip-walkall`.
+- The spyglass: `20261211-192249-lod-stripzoom`, `20261211-192351-lod-stripzoom-tint`, `20261211-192454-lod-stripzoom-off-tint` and `20261211-192556-lod-stripzoom-walkall`.
+
+The logs are in `run/bench/results/`, and the 83 pictures in `run/screenshots/phase-2/session-4/` under the same names, with a page that sets them side by side, `index.html`, in Spanish: whole pictures at the game's own size, switched in place. Git ignores `run/`, so all of these exist only on the dev Mac.
