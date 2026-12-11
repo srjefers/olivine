@@ -6,6 +6,7 @@ import io.github.srjefers.olivine.game.BlockTable;
 import io.github.srjefers.olivine.game.ChunkCapture;
 import io.github.srjefers.olivine.game.ChunkSnapshot;
 import io.github.srjefers.olivine.game.ColumnBuilder;
+import io.github.srjefers.olivine.game.FarPlane;
 import io.github.srjefers.olivine.game.FrameHooks;
 import io.github.srjefers.olivine.game.LateScreenshots;
 import io.github.srjefers.olivine.game.MainPass;
@@ -125,6 +126,8 @@ public final class Lod {
 		MainPass.setDrawer(renderer);
 		// The LOD pass runs ahead of the frame, so screenshots asked for early in a frame are taken at its end.
 		LateScreenshots.setDrawsAhead(Lod::drawsAhead);
+		// And it reaches beyond the game's far plane, which is moved out for as long as the LOD is drawn.
+		FarPlane.setNeeded(() -> drawsAhead() ? LodRenderer.farPlaneNeeded() : 0.0);
 		ClientChunkEvents.CHUNK_LOAD.register((chunkLevel, chunk) -> {
 			if (chunkLevel != seen) {
 				enter(chunkLevel);

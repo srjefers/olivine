@@ -47,7 +47,9 @@ import org.joml.Vector4fc;
  *
  * <p>Sections closer than the game's own render distance are left to the
  * game. A section that crosses that distance is drawn with a per-pixel test,
- * so the LOD starts on a circle around the camera.
+ * so the LOD starts on a circle around the camera. It ends on a circle too,
+ * at the LOD distance, cut the same way; the game's far plane is moved out
+ * beyond it, see FarPlane.
  *
  * <p>The sections of all levels make a tree: a section of one level lies
  * over four of the level below. Each frame the tree is walked from the top,
@@ -107,10 +109,11 @@ public final class LodRenderer implements MainPass.Drawer {
 		boolean inRange;
 		/** Whether the sections under this one are drawn in its place. */
 		boolean split;
-		// Its corner from the camera, and how far its nearest point is.
+		// Its corner from the camera, and how far its nearest and its farthest point are.
 		float x0;
 		float z0;
 		float nearSquared;
+		float farthestSquared;
 
 		Node(long key, int level, int x, int z, Node parent) {
 			this.key = key;
@@ -153,6 +156,23 @@ public final class LodRenderer implements MainPass.Drawer {
 	 */
 	public static final int LEVEL_DISTANCE =
 		Math.max(MIN_LEVEL_DISTANCE, Integer.getInteger("olivine.debug.levelDistance", MIN_LEVEL_DISTANCE));
+	/**
+	 * How far the LOD reaches, in blocks across the ground: it ends on a
+	 * circle of this radius around the camera, and the game's far plane is
+	 * moved out to it. The player's setting for it comes with the other
+	 * settings; until then {@code -Dolivine.debug.lodDistance=n} stands in
+	 * for it. With 0 the far plane is left where the game puts it and the
+	 * LOD ends there, as it did before the plane was moved.
+	 */
+	public static final int LOD_DISTANCE = Math.max(0, Integer.getInteger("olivine.debug.lodDistance", 4096));
+	/**
+	 * The far plane lies this much beyond the end of the LOD. The plane cuts
+	 * by depth along the view and the LOD ends by distance across the
+	 * ground, and land at the end of the LOD is that far or farther when
+	 * the camera is well above or below it. With this margin the plane cuts
+	 * nothing of the LOD until the camera is some 2,000 blocks over the land.
+	 */
+	private static final int FAR_MARGIN = 512;
 	/**
 	 * The level distance is for a view this wide from top to bottom, the
 	 * game's default, as the tangent of half of it. A narrower view shows far
@@ -280,6 +300,11 @@ public final class LodRenderer implements MainPass.Drawer {
 		};
 	}
 
+	/** How far the game's far plane must reach while the LOD is drawn; 0 when the game's own will do. */
+	public static double farPlaneNeeded() {
+		return LOD_DISTANCE > 0 ? LOD_DISTANCE + FAR_MARGIN : 0.0;
+	}
+
 	/** Where workers store meshes; null until the Metal side is ready. */
 	public QuadArena arena() {
 		return this.arena;
@@ -346,7 +371,7 @@ public final class LodRenderer implements MainPass.Drawer {
 
 	/** For the debug log: the sections and quads held of each level, and those the last frame drew. Render thread. */
 	public String levelsNow() {
-		StringBuilder text = new StringBuilder("level distance " + LEVEL_DISTANCE + " zoom " + String.format("%.2f", this.zoom));
+		StringBuilder text = new StringBuilder("reach " + (int) Math.sqrt(this.farSquared) + " level distance " + LEVEL_DISTANCE + " zoom " + String.format("%.2f", this.zoom));
 		if (FORCE_LEVEL >= 0) {
 			text.append(", level ").append(FORCE_LEVEL).append(" forced");
 		}
@@ -569,8 +594,9 @@ public final class LodRenderer implements MainPass.Drawer {
 		node.x0 = x0;
 		node.z0 = z0;
 		node.nearSquared = nearSquared;
-		if (farX * farX + farZ * farZ <= this.clipSquared || nearSquared >= this.farSquared) {
-			// All of it is the game's own terrain, or all of it is beyond the far plane. The same holds for what is under it.
+		node.farthestSquared = farX * farX + farZ * farZ;
+		if (node.farthestSquared <= this.clipSquared || nearSquared >= this.farSquared) {
+			// All of it is the game's own terrain, or all of it is beyond the end of the LOD. The same holds for what is under it.
 			return false;
 		}
 		node.inRange = true;
@@ -654,7 +680,10 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.frustum.set(this.matrix);
 		float clipRadius = Math.max(0, renderDistance * 16 - CLIP_MARGIN);
 		this.clipSquared = clipRadius * clipRadius;
-		this.farSquared = camera.depthFar * camera.depthFar;
+		// The LOD ends on a circle, so its edge does not turn with the camera as the far plane does. The far plane
+		// has been moved out beyond that circle; where it has not, the LOD ends at the plane.
+		float reach = LOD_DISTANCE > 0 ? Math.min(LOD_DISTANCE, camera.depthFar) : camera.depthFar;
+		this.farSquared = reach * reach;
 		float loaded = renderDistance * 16 + LOADED_MARGIN;
 		// In a perspective projection this entry is one over the tangent of half the view's height. Through the
 		// spyglass the view is a tenth as high, far land shows about eleven times larger, and so would its columns:
@@ -715,7 +744,9 @@ public final class LodRenderer implements MainPass.Drawer {
 				| (z0 < 0.0F ? 16 : 0)
 				| (z1 > 0.0F ? 32 : 0)
 				| seams << QuadList.SEAM;
-			int flags = (node.nearSquared < this.clipSquared ? LodNative.DRAW_CLIPPED : 0) | level << LodNative.DRAW_LEVEL_SHIFT;
+			// A section that crosses either end of the LOD is cut there pixel by pixel.
+			int flags = (node.nearSquared < this.clipSquared || node.farthestSquared > this.farSquared ? LodNative.DRAW_CLIPPED : 0)
+				| level << LodNative.DRAW_LEVEL_SHIFT;
 			int[] runEnd = node.runEnd;
 			long drawn = 0L;
 			for (int run = 0; run < QuadList.RUNS; ) {
@@ -766,7 +797,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		out.putFloat(64, this.clipSquared);
 		out.putFloat(68, DEPTH_SCALE);
 		out.putFloat(72, LEVEL_TINT ? 1.0F : 0.0F);
-		out.putFloat(76, 0.0F);
+		out.putFloat(76, this.farSquared);
 		return draws;
 	}
 
@@ -916,7 +947,7 @@ public final class LodRenderer implements MainPass.Drawer {
 				+ " walk_all=" + WALK_ALL + " held_back_total=" + this.recordedHeldBack
 				+ " borders_from_the_coarse_side_total=" + this.recordedCoarseSide + " frames_with_one=" + this.framesWithCoarseSide);
 			StringBuilder levels = new StringBuilder(
-				"level_distance=" + LEVEL_DISTANCE + " follow_zoom=" + FOLLOW_ZOOM + " force_level=" + FORCE_LEVEL);
+				"lod_distance=" + LOD_DISTANCE + " level_distance=" + LEVEL_DISTANCE + " follow_zoom=" + FOLLOW_ZOOM + " force_level=" + FORCE_LEVEL);
 			for (int level = 0; level < ChunkColumns.LEVELS; level++) {
 				levels.append(" L").append(level).append("=held ").append(this.heldSections[level]).append(" sections ")
 					.append(this.heldQuads[level]).append(" quads, drawn ")

@@ -58,7 +58,7 @@ struct Frame {
     float clipRadiusSquared;
     float depthScale;
     float levelTint;
-    float unused;
+    float farRadiusSquared;
 };
 
 struct VertexOut {
@@ -118,10 +118,12 @@ fragment float4 lod_fragment(VertexOut in [[stage_in]]) {
     return in.color;
 }
 
-// For sections that reach inside the game's own render distance: nothing is
-// drawn closer than the clip radius, where the game draws real terrain.
+// For sections that cross one of the two circles the LOD lies between.
+// Nothing is drawn closer than the clip radius, where the game draws real
+// terrain, and nothing farther than the far radius, where the LOD ends.
 fragment float4 lod_fragment_clipped(VertexOut in [[stage_in]], constant Frame& frame [[buffer(2)]]) {
-    if (dot(in.fromCamera, in.fromCamera) < frame.clipRadiusSquared) {
+    float distanceSquared = dot(in.fromCamera, in.fromCamera);
+    if (distanceSquared < frame.clipRadiusSquared || distanceSquared > frame.farRadiusSquared) {
         discard_fragment();
     }
     return in.color;
@@ -134,7 +136,7 @@ struct FrameHeader {
     float clipRadiusSquared;
     float depthScale;
     float levelTint;
-    float unused;
+    float farRadiusSquared;
 };
 
 struct DrawRecord {
@@ -146,7 +148,8 @@ struct DrawRecord {
     float unused;
 };
 
-// Bit 0 of a draw's flags; bits 4 to 7 hold the section's level, which only the shader reads.
+// Bit 0 of a draw's flags: the section crosses one of the two circles the LOD
+// lies between. Bits 4 to 7 hold the section's level, which only the shader reads.
 const int32_t kDrawClipped = 1;
 
 // Blocks of quad memory at most.
