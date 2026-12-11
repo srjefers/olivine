@@ -79,7 +79,7 @@ The logs are `run/bench/results/<play>-lod.log`. The pictures are in `run/screen
 
 **Where it stands.** The levels are measured: 14 clean flights and one disturbed, 30 plays of the scene `levels` and 3 of the fixed viewpoints, all on mains power with the screen unlocked. The two choices you left open are put to you with pictures: the level distance, and the rule by which four columns become one. Neither is changed in the code, which still has 256 blocks and the rule as built.
 
-The work is three commits of debug switches on `jefers/phase-2-levels`: `31c701f`, `f00864e` and `7cd715d`. Without a switch nothing changes, and session 1's check program passes on each. Nothing is pushed.
+The work is three commits of debug switches on `jefers/phase-2-levels`: `31c701f`, `f00864e` and `7cd715d`. Without a switch nothing changes, and session 1's check program passes on each.
 
 ### How far level 0 can reach
 
