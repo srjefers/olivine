@@ -137,11 +137,12 @@ final class Scenes {
 	/**
 	 * A strip of land some 4,200 blocks long and 370 to 480 wide, due east
 	 * of the route's start, so that there is land out to where the LOD
-	 * ends. Most of it is low and wooded, and hills of 100 to 180 blocks
-	 * stand between 3,200 and 3,900 blocks from the start. The stops are 192
-	 * blocks apart and are only passed through. `bench/bench.sh extend
-	 * -Polivine.bench.scene=strip` generates its chunks in the archived
-	 * world, once.
+	 * ends. From the start: a spruce wood, a frozen sea with ice spikes, a
+	 * snowy rise with trees between 1,000 and 1,600 blocks, more ice, and
+	 * green hills of 100 to 180 blocks between 3,200 and 3,900. The stops
+	 * are 192 blocks apart and are only passed through. `bench/bench.sh
+	 * extend -Polivine.bench.scene=strip` generates its chunks in the
+	 * archived world, once.
 	 */
 	private static List<BenchDriver.Stop> stripWalk() {
 		List<BenchDriver.Stop> stops = new ArrayList<>();
@@ -152,26 +153,29 @@ final class Scenes {
 	}
 
 	/**
-	 * The strip, looked at from both ends. The walk ends in the east, so
-	 * the first picture is taken there, from over the hills and back along
-	 * the strip. The other three look east from where the walk began: from
-	 * the route's height, from higher up and from 30 blocks over the ground.
-	 * The hills are then 3,200 to 3,900 blocks away, and the LOD ends at
-	 * the coast behind them.
+	 * The strip, looked at from four places, all under the clouds. The walk
+	 * ends in the east, so the first picture is taken there, from over the
+	 * hills and back along the strip. The next two look west from over the
+	 * ice: from 1,300 to 1,900 blocks short of the wood on the snowy rise,
+	 * and from 550 to 1,150 short of it. The other three look east from
+	 * where the walk began: from the route's height, from just under the
+	 * clouds and from 30 blocks over the ground.
 	 */
 	private static List<BenchDriver.Stop> strip() {
 		List<BenchDriver.Stop> stops = stripWalk();
-		stops.add(new BenchDriver.Stop("strip-west", new Route.Pose(4416.5, 150.0, 0.5, 90.0F, 8.0F), true));
+		stops.add(new BenchDriver.Stop("strip-west", new Route.Pose(4416.5, 185.0, 0.5, 90.0F, 6.0F), true));
+		stops.add(new BenchDriver.Stop("strip-far", new Route.Pose(3456.5, 170.0, 0.5, 90.0F, 4.0F), true));
+		stops.add(new BenchDriver.Stop("strip-mid", new Route.Pose(2752.5, 160.0, 0.5, 90.0F, 5.0F), true));
 		stops.add(new BenchDriver.Stop("strip-along", new Route.Pose(640.0, 160.0, 0.0, -90.0F, 6.0F), true));
-		stops.add(new BenchDriver.Stop("strip-high", new Route.Pose(640.0, 300.0, 0.0, -90.0F, 12.0F), true));
+		stops.add(new BenchDriver.Stop("strip-high", new Route.Pose(640.0, 185.0, 0.0, -90.0F, 5.0F), true));
 		stops.add(new BenchDriver.Stop("strip-low", new Route.Pose(640.0, 100.0, 0.0, -90.0F, 1.0F), true));
 		return stops;
 	}
 
 	/**
 	 * The strip through a spyglass, from where its walk began: first the
-	 * hills at its far end, then the low land half way, then the same view
-	 * as the first without the spyglass.
+	 * hills at its far end, then the snowy rise, then the same view as the
+	 * first without the spyglass.
 	 */
 	private static List<BenchDriver.Stop> stripZoom() {
 		List<BenchDriver.Stop> stops = stripWalk();
@@ -179,7 +183,7 @@ final class Scenes {
 		stops.add(new BenchDriver.Stop("hands", hills, false,
 			"gamemode creative @a", "item replace entity @a weapon.mainhand with minecraft:spyglass"));
 		stops.add(new BenchDriver.Stop("stripzoom-hills", hills, true, true));
-		stops.add(new BenchDriver.Stop("stripzoom-mid", new Route.Pose(640.0, 160.0, 0.0, -90.0F, 3.0F), true, true));
+		stops.add(new BenchDriver.Stop("stripzoom-rise", new Route.Pose(640.0, 160.0, 0.0, -90.0F, 4.0F), true, true));
 		stops.add(new BenchDriver.Stop("stripzoom-none", hills, true));
 		return stops;
 	}
