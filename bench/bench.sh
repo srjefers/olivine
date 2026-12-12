@@ -21,7 +21,8 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 WORLD=olivine-bench
 SAVE=$ROOT/run/saves/$WORLD
-ARCHIVE=$ROOT/run/bench/world
+# OLIVINE_BENCH_ARCHIVE names another archived world, to fly in the world as it was before it was extended.
+ARCHIVE=${OLIVINE_BENCH_ARCHIVE:-$ROOT/run/bench/world}
 RESULTS=$ROOT/run/bench/results
 
 # The benchmark runs on Java 25, the version the game requires. macOS's
