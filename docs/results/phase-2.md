@@ -6,7 +6,7 @@ Levels. What the plan asks of this phase is in the table of phases in [PLAN.md](
 
 **Where it stands.** The levels are built and were seen in the game. They were not measured in a flight. The tool summarised the conversation before the session's work was done, so the session finished the step in hand and stopped, as rule 3 of the sessions says. The flights, the fixed viewpoints and the level distance are session 2 now, and the table in the plan is corrected.
 
-The work is two commits on the branch `jefers/phase-2-levels`, taken from `develop` after pull request 5 was merged: `305955d`, the pyramid and a mesher for any level, and `95fd9f6`, the selection and the seam walls. Both build. Nothing is pushed.
+The work is two commits on the branch `jefers/phase-2-levels`, taken from `develop` after pull request 5 was merged: `305955d`, the pyramid and a mesher for any level, and `95fd9f6`, the selection and the seam walls. Both build.
 
 ### What was built
 
@@ -203,7 +203,7 @@ The logs and raw files are in `run/bench/results/`. The 117 pictures are in `run
 
 **Where it stands.** The three things you decided on 2026-12-11 are built: the level distance of 512 blocks, the level that follows the zoom, and the rule for trees. The walk now leaves what is out of view, and the far plane is raised. Each was seen in the game, in plays of a scene. Nothing was flown, and the trees were not photographed over the whole horizon. The tool summarised the conversation while the far plane was in hand, so the session finished that step and stopped, as rule 3 of the sessions says. The flights, the photographs and the pictures that risk 6 asks for are session 4 now, the VRAM cap is session 5, and the table in the plan is corrected.
 
-The work is seven commits on the branch `jefers/phase-2-levels`, after `461f77d`. Each builds. Nothing is pushed.
+The work is seven commits on the branch `jefers/phase-2-levels`, after `461f77d`. Each builds.
 
 | Commit | What |
 |---|---|
@@ -316,7 +316,7 @@ The logs are in `run/bench/results/`, and the 21 pictures in `run/screenshots/ph
 
 **Where it stands.** Three of the session's four parts are done. The pictures that risk 6 asks for were taken with the far plane raised, and nothing was seen broken. A scene now travels a strip of land 4,600 blocks long, so there is land out to where the LOD ends, and levels 2 and 3 have been seen in the game. On that strip the rule for trees was photographed beside trees kept solid and beside level 0 alone, and the spyglass was measured. The flights were not flown. The tool summarised the conversation while the plays of the strip were running, so the session finished that step and stopped, as rule 3 of the sessions says. The flights are session 5 now, the VRAM cap is session 6, and the table in the plan is corrected.
 
-The work is two commits on the branch `jefers/phase-2-levels`, after `4ae3789`. Each builds. Nothing is pushed.
+The work is two commits on the branch `jefers/phase-2-levels`, after `4ae3789`. Each builds.
 
 | Commit | What |
 |---|---|
@@ -510,7 +510,7 @@ The logs are in `run/bench/results/`, and the 83 pictures in `run/screenshots/ph
 
 **Where it stands.** The flights that session 4 left are flown: 14, all on mains power with the screen unlocked, each one paced at 120 frames per second and clean at its first try. The longer world measures as the world did before it. The level distance of 512, the rule for trees, the walk and the far plane are costed. In the frames a flight records nothing is held back and no border is seen from the coarser side. In the lap before them, where land is new, both happen. Pictures of those frames were then searched for the gaps that the rule for trees can open, and the gaps are there: with the rule, a tree beside a section that is held back shows one in 9 of 28 pictures, and with trees kept solid none shows in 34.
 
-The work is four commits on the branch `jefers/phase-2-levels`, after `2c66c7a`. Each builds. Nothing is pushed.
+The work is four commits on the branch `jefers/phase-2-levels`, after `2c66c7a`. Each builds.
 
 | Commit | What |
 |---|---|
