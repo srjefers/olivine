@@ -504,3 +504,147 @@ The logs are in `run/bench/results/`, and the 83 pictures in `run/screenshots/ph
 - **The LOD reaches 4,096 blocks.** Decided; it is row 19 of the open decisions. You said memory is not a reason to make it shorter: a player who has explored a great deal accepts that the world weighs more, and Olivine is to tell the player what a world can come to weigh, with the figures found.
 - **The figures so far**, as land is kept today, with five levels for every chunk. Measured on the strip: 12.7 KB of Metal memory and 13.7 KB of heap for each chunk held. Worked out from that: 2.5 GB and 2.7 GB for a whole circle of 4,096 blocks, which is 205,900 chunks, and 3.5 GB of Metal memory at the benchmark's figures. Nothing is known yet of what a world weighs on disk; phase 3 writes the files.
 - **Not said, and assumed until you say:** that a cap on memory stays and the player can raise it, and that the figures are shown in the README and beside the settings. Both are in STATUS.md, "Yours to say".
+
+
+## Session 5, 2026-12-12: the flights
+
+**Where it stands.** The flights that session 4 left are flown: 14, all on mains power with the screen unlocked, each one paced at 120 frames per second and clean at its first try. The longer world measures as the world did before it. The level distance of 512, the rule for trees, the walk and the far plane are costed. In the frames a flight records nothing is held back and no border is seen from the coarser side. In the lap before them, where land is new, both happen. The search of those frames for the gaps that the rule for trees can open is built and not played: the screen locked before its five plays, and with a locked screen the game draws a frame a second.
+
+The work is three commits on the branch `jefers/phase-2-levels`, after `2c66c7a`. Each builds. Nothing is pushed.
+
+| Commit | What |
+|---|---|
+| `98ba68c` | Step 13: the walk's two counts over a whole play, the lap included |
+| `481c352` | `bench/bench.sh` can start a play from another archived world |
+| `14a5322` | Step 14: a debug view that shows holes, and pictures of the lap |
+
+The first nine flights were flown with the code as session 4 left it. The last five have step 13, which only counts.
+
+### The longer world measures the same
+
+Session 4 added a strip of land to the archived world: 29,225 chunks where it had 15,775. Three kinds of flight were compared, and no flight generated a chunk.
+
+| Flight | World | GPU busy with a frame, and at p99 | Frame time, and at p99 | Render thread's CPU, median and mean | Footprint's peak | Hitches |
+|---|---|---|---|---|---|---|
+| The probe, session A's three | as it was | 3.32 to 3.33 ms, 4.54 to 4.67 | 8.23 to 8.24 ms, 9.48 to 9.49 | 0.74 to 0.76 ms, 0.92 to 0.94 | 4,166 to 4,196 MB | 0 |
+| The probe, today, two | longer | 3.36 and 3.32 ms, 4.88 and 4.55 | 8.23 and 8.22 ms, 9.48 and 9.49 | 0.74 and 0.72 ms, 0.94 and 0.91 | 4,244 and 4,225 MB | 0 |
+| The probe, today | as it was | 3.31 ms, 4.44 | 8.46 ms, 9.24 | 0.74 ms, 0.90 | 4,140 MB | 1 |
+| The LOD at 512, today, four | longer | 4.60 to 4.74 ms | 8.23 to 8.25 ms, 9.49 to 9.51 | 0.72 to 0.76 ms, 0.90 to 0.91 | 4,716 to 4,797 MB | 0 |
+| The LOD at 512, today | as it was | 4.65 ms | 8.25 ms, 9.49 | 0.75 ms, 0.91 | 4,709 MB | 1 |
+| The LOD off, phase 1's three | as it was | not timed | 8.23 to 8.27 ms, 9.47 to 9.50 | 0.75 to 0.80 ms, 0.97 to 1.00 | 4,166 to 4,248 MB | 0 |
+| The LOD off, today | longer | not timed | 8.46 ms, 9.21 | 0.71 ms, 0.88 | 4,229 MB | 0 |
+
+- The probe is the flight in which Olivine's hooks and timer run and nothing is drawn. It is the baseline of the GPU figures since phase 0, because with the LOD off nothing times the GPU.
+- **In the longer world the probe is where it was.** Its two flights are 0.00 and 0.03 ms from session A's range in the time the GPU is busy, and inside it in frame time.
+- **The LOD draws the same in both worlds:** 624,573 quads a frame in the world as it was and 624,371 to 624,570 in the longer one, with the pass at 1.76 ms against 1.76 to 1.79.
+- **Frame time has two shapes, and the world does not choose between them.** Most flights have a median of 8.23 ms and a p99 of 9.48. Two of today's have 8.46 and 9.21 to 9.24: the flight with the LOD off in the longer world, and the probe in the world as it was. Two of session B's three flights had that shape too, in the world as it was. Every one of them averages 8.334 ms, which is 120.0 frames per second. In the probe that has the second shape, the wait for the window's next drawable is 7.95 ms at the median, where it is 7.58 in the others. What chooses the shape is not known.
+- The two hitches of the world as it was are one frame each, of 18.3 ms in the probe and 16.6 ms in the LOD's flight.
+
+### What a frame costs with the far plane raised
+
+One flight each, and at 512 the middle of three, with their range. "Level 0 alone" is a level distance of 4,096. The last three rows are session 2's, flown with the far plane at 1,024 blocks, trees solid and the walk as it was.
+
+| Flight | Quads per frame | Of them at levels 0, 1, 2 | Sections | The pass's GPU time, and at p99 | GPU busy with a frame | The LOD on the render thread, and at p99 | Hitches |
+|---|---|---|---|---|---|---|---|
+| 512 | 624,569 | 256,292, 303,731, 64,542 | 104 | 1.77 ms (1.76 to 1.79), 2.24 (2.24 to 2.29) | 4.65 ms (4.60 to 4.74) | 0.058 ms, 0.104 | 0, 0 and 0 |
+| 768 | 884,288 | 462,886, 421,401, 0 | 156 | 2.13 ms, 2.90 | 4.81 ms | 0.073 ms, 0.132 | 2 |
+| Level 0 alone | 1,637,139 | all at level 0 | 327 | 2.40 ms, 4.32 | 4.51 ms | 0.112 ms, 0.200 | 6 |
+| 512, the far plane left alone (`lodDistance=0`) | 499,474 | 256,096, 243,377, 0 | 82 | 1.53 ms, 1.94 | 4.53 ms | 0.051 ms, 0.099 | 0 |
+| 512, the walk going everywhere (`walkAll`) | 624,301 | 256,118, 303,640, 64,542 | 104 | 1.77 ms, 2.26 | 4.69 ms | 0.061 ms, 0.116 | 0 |
+| 512, trees kept solid (`solidTrees`) | 646,863 | 256,287, 319,868, 70,708 | 104 | 1.81 ms, 2.54 | 4.63 ms | 0.058 ms, 0.107 | 0 |
+| Session 2: 512 | 512,279 | 256,271, 256,008, 0 | 82 | 1.47 ms, 1.84 | 4.46 ms | 0.051 ms | 1, 0 and 1 |
+| Session 2: 768 | 637,093 | 462,717, 174,375, 0 | 110 | 1.71 ms, 2.28 | 4.61 ms | 0.057 ms | 0 |
+| Session 2: level 0 alone | 806,556 | all at level 0 | 151 | 2.03 ms, 2.70 | 4.94 ms | 0.067 ms | 2 |
+
+- **Frames.** Every flight ran at 120.0 frames per second, and the one with level 0 alone at 119.95. Median frame time is 8.23 to 8.28 ms and p99 9.49 to 9.51 in all of them.
+- **The default now costs 1.77 ms of GPU time for the pass,** 3.5 times its gate of 0.5 ms, and the GPU is busy with a frame for 4.65 ms, 1.29 to 1.33 ms longer than in the probe's two flights. Session 6 judges the gate.
+- **The far plane.** Raised, it adds 125,095 quads a frame at a level distance of 512, a quarter more: 60,354 at level 1 and 64,542 at level 2, in 22 more sections. That is the land between 1,024 blocks and where the benchmark's land ends, about 1,470 blocks away. The pass takes 0.24 ms longer, the GPU is busy 0.13 ms longer, and the LOD takes 0.007 ms more of the render thread. At 768 it adds 247,195 quads to session 2's flight, and with level 0 alone 830,583, which doubles them.
+- **The game's own cull frustum** reaches 4,608 blocks with the plane raised. Outside the LOD's own time the render thread used 0.69 ms a frame with the plane raised, the middle of three, and 0.70 with it left alone. So the longer frustum costs the game nothing that a flight shows.
+- **The rule for trees.** With trees thinned a frame has 22,294 quads fewer than with trees kept solid, 3.4%: 5.0% fewer at level 1 and 8.7% fewer at level 2. The pass takes 1.76 to 1.79 ms against 1.81 in the one flight with solid trees. The LOD holds 6,996,409 quads against 7,082,099: 4% and 6% fewer at levels 1 and 2, and 23% and 40% more at levels 3 and 4, which no flight draws. The columns take the same heap, 100.0 MB against 99.8. Meshing a section of level 3 takes 1.6 to 1.7 ms against 1.5, and of level 4 1.5 to 1.6 ms against 1.2.
+- **The walk.** It looks at 199 sections a frame and leaves 29 of them with everything under them. Going everywhere it looks at 322. That saves 0.003 ms of the render thread at the median, 0.061 against 0.058, and 0.012 ms at p99. The three flights at 512 lie between 0.0575 and 0.0580 ms, so the difference is there, and it is small. With the far plane left alone the new walk takes 0.051 ms for 82 sections, as session 2's walk did for the same 82.
+- **Against session 2 with the plane left alone:** 2.5% fewer quads, all of them at level 1, which is the rule for trees. The pass takes 1.53 ms where it took 1.47. Since then the sections that cross the LOD's far end are cut pixel by pixel, as those at its near end are; whether that is the 0.06 ms was not measured.
+
+### The pass's GPU time no longer follows the quads
+
+Session 2 found the pass at 0.34 ms plus 2.14 ms for each million quads, with no flight more than 0.04 ms off. With the far plane raised that line is wrong.
+
+| Flight | Quads per frame | By session 2's line | Measured, median | Measured, mean |
+|---|---|---|---|---|
+| 512, far plane left alone | 499,474 | 1.41 ms | 1.53 ms | 1.49 ms |
+| 512 | 624,569 | 1.68 ms | 1.77 ms | 1.65 ms |
+| 768 | 884,288 | 2.23 ms | 2.13 ms | 1.89 ms |
+| Level 0 alone | 1,637,139 | 3.84 ms | 2.40 ms | 2.61 ms |
+
+- With level 0 alone the pass draws twice the quads of session 2's flight and takes 0.37 ms longer at the median. The GPU is busy with a frame for 4.51 ms, less than in any other of today's flights of the LOD.
+- That flight's pass is also uneven: a quarter of its frames are under 1.90 ms and a quarter over 3.37, and 659 frames are over 4 ms, where session 2's flight had 5.
+- **Why is not known.** Two readings fit. The quads beyond 1,024 blocks are cheaper: a block there is 1.1 pixels wide or less (a calculation). Or the GPU runs faster when it has more to do, which is the guess STATUS.md has open since session A. These flights do not tell them apart.
+- **So what session 4 worked out for a whole horizon is too high by this flight.** It took 1.0 to 1.6 million quads through session 2's line to 2.5 to 3.8 ms. A flight that drew 1.64 million measured 2.40 ms at the median, 2.61 on average and 4.32 at p99.
+
+### Hitches
+
+- At 512, raised or not, with the walk going everywhere and with solid trees: none in seven flights. Session 2's three at 512 had 1, 0 and 1.
+- At 768: two frames, of 23.1 and 20.9 ms. In the first the pass took 6.7 ms and the GPU was busy for 8.6 ms.
+- With level 0 alone: six frames of 19.1 to 24.0 ms, all in the last quarter of the flight. In each the pass took 7.0 to 8.6 ms and the GPU was busy for 7.9 to 9.8 ms. The longest pass of the flight took 16.9 ms.
+- One in the LOD's flight in the world as it was, 16.6 ms, and one in a probe, 18.3 ms, with nothing of Olivine's drawn.
+
+This is the hitch STATUS.md has open for session 6.
+
+### The walk's counts
+
+**In the frames a flight records**, which are its warm-up and its two minutes, 16,800 frames: no section held back and no border seen from the coarser side, in all ten flights of the LOD. The flight comes after a lap of the route, so every piece of land it looks at was captured and meshed once before.
+
+**Over the whole play**, counted since step 13 from the moment the world is entered, in the three flights flown after it. A play has some 9,570 frames before the recorded ones: the lap, flown at twice the route's speed, and the wait at the start.
+
+| Flight | Frames in the play | Sections held back, and in how many frames | Borders seen from the coarser side, and in how many frames |
+|---|---|---|---|
+| 512, the longer world | 26,368 | 633 in 480 | 506 in 280 |
+| 512, the world as it was | 26,363 | 727 in 573 | 566 in 342 |
+| 512, trees kept solid | 26,375 | 780 in 595 | 456 in 281 |
+
+- All of it is before the recorded frames. So while land is new, 3 to 4% of the frames look at one or more borders from the coarser side, and 5 to 6% hold one or more sections back.
+- The counts say how often the rule for trees *could* show a gap, not whether one shows: with trees kept solid, where no gap can open, the borders are as many.
+- **Sections looked at and left**, a frame, in the recorded frames: 199 and 29 at 512, 282 and 35 at 768, 530 and 39 with level 0 alone, and 189 and 28 with the far plane left alone.
+
+### The search for gaps: built, not played
+
+STATUS.md asked that, if borders are seen from the coarser side, the pictures be searched for the gaps the rule for trees can open there. They are seen, in the lap. No picture exists of such a frame, so step 14 builds what takes and searches them.
+
+- **`-Polivine.debug.showHoles=true`** draws the faces that look away from the camera as well, in magenta. Seen from outside, a closed surface never shows one. So a magenta pixel is a hole: the eye went in through a face that is missing. A gap of the rule for trees is such a hole, in the side of the finer land's leaves.
+- **`-Polivine.bench.lapShots=N`** takes a picture of up to N frames of the lap in which a border is seen from the coarser side, 30 frames apart or more, and writes the LOD's state at each.
+- **`bench/count_holes.py`** counts the magenta pixels of a picture and gives the box around them.
+- **What it should show, and does not yet.** Magenta is expected wherever a mesh is late, at any level and with either rule, and where the LOD's near edge cuts through water or a cave. So the plays compare the rule for trees with trees kept solid, after a control: the scene `levels` without its seam walls must show magenta, and with them none.
+- **Checked so far:** the mod builds, and the shader's source compiles on the dev Mac's Metal device, outside the game. Nothing was played.
+- **The five plays,** some ten minutes: `bench/bench.sh scene levels lod-holes-noseams -Polivine.debug.showHoles=true -Polivine.debug.noSeams=true`, the same without `noSeams`, `bench/bench.sh scene strip lod-holes-strip -Polivine.debug.showHoles=true`, then `bench/bench.sh shots lod-holes-lap -Polivine.bench.prelap=true -Polivine.bench.lapShots=40 -Polivine.debug.showHoles=true` and the same with `-Polivine.debug.solidTrees=true`.
+
+### Memory and the workers
+
+From the three flights at 512; the others agree unless said.
+
+- **Columns.** 100.0 MB of heap for 7,353 chunks, 13.9 KB a chunk, 33.2 MB of it above level 0. As in session 2.
+- **Quads held.** 7.00 million in 736 sections, in an arena of 128 MB, and no mesh refused: 4.31 million at level 0, 1.97 at level 1, 0.54 at level 2, 0.14 at level 3 and 0.03 at level 4. Metal's allocated memory peaks at 791 MB.
+- **Footprint.** It peaks between 4,643 and 4,797 MB in the flights at 512 and 768, and at 5,111 MB with level 0 alone, where session 2's flight peaked at 4,744. Not followed.
+- **Building a chunk** takes 0.74 to 0.76 ms, 0.10 to 0.12 of it for the four coarser levels.
+- **Meshing a section** takes 1.4 ms at level 0, 2.4 at level 1, 2.7 at level 2, 1.6 to 1.7 at level 3 and 1.5 to 1.6 at level 4.
+- **Capture** takes 0.003 ms a frame on the main thread, 0.06 at p99 and 0.17 at most, in the recorded frames.
+
+### Also seen
+
+- **A chunk's copy once took 2.1 to 4.6 ms** on the main thread in four of the ten flights of the LOD, where the longest is 0.1 to 0.3 ms in the other six. Five of session 2's fifteen flights have one of 1.5 to 5.8 ms as well, which nobody had read. It is outside the recorded frames, in which capture never took more than 0.17 ms. The budget is 0.3 ms a frame. Not followed.
+- **The first queue of flights stopped after one flight.** The game's launcher read the rest of the list from the queue's standard input. The queue was corrected and the other eight flown. It is a script outside the repository, as in session 2.
+- **The screen locked** between the last flight and the plays of step 14, some five minutes after the flight ended. Between two launches nothing keeps the display awake.
+
+### Decided by the session, assumed until you say otherwise
+
+1. **The archived world stays the longer one.** A flight measures the same in it. The world as it was is still in `run/bench/world-before-session-4`, and `OLIVINE_BENCH_ARCHIVE` flies in it.
+2. **The probe is flown beside the baseline.** STATUS.md asked for a baseline. With the LOD off nothing times the GPU, so one flight of each was flown, and then one more probe in each world.
+3. **Two flights were added to the list:** trees kept solid, to cost the rule for trees on the same day and code, and the LOD in the world as it was.
+
+### Runs
+
+- The LOD off: `20261212-052300-baseline`.
+- The probe: `20261212-052709-probe` and `20261212-060552-probe` in the longer world, `20261212-060159-probe` in the world as it was.
+- 512: `20261212-053100-lod-far-ld512`, `20261212-053453-lod-far-ld512` and `20261212-053845-lod-far-ld512`. With step 13's counts: `20261212-061336-lod-play-ld512`. In the world as it was: `20261212-060945-lod-oldworld-ld512`.
+- 768 and level 0 alone: `20261212-054236-lod-far-ld768` and `20261212-054628-lod-far-ld4096`.
+- The walk going everywhere, the far plane left alone and trees kept solid: `20261212-055020-lod-far-walkall`, `20261212-055412-lod-far0-ld512` and `20261212-061729-lod-far-solid`.
+
+The logs and raw files are in `run/bench/results/`. Git ignores `run/`, so they exist only on the dev Mac. The figures are `bench/summarize.py`'s; of the three at 512, each is the middle one for that measure.
