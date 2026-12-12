@@ -508,15 +508,16 @@ The logs are in `run/bench/results/`, and the 83 pictures in `run/screenshots/ph
 
 ## Session 5, 2026-12-12: the flights
 
-**Where it stands.** The flights that session 4 left are flown: 14, all on mains power with the screen unlocked, each one paced at 120 frames per second and clean at its first try. The longer world measures as the world did before it. The level distance of 512, the rule for trees, the walk and the far plane are costed. In the frames a flight records nothing is held back and no border is seen from the coarser side. In the lap before them, where land is new, both happen. The search of those frames for the gaps that the rule for trees can open is built and not played: the screen locked before its five plays, and with a locked screen the game draws a frame a second.
+**Where it stands.** The flights that session 4 left are flown: 14, all on mains power with the screen unlocked, each one paced at 120 frames per second and clean at its first try. The longer world measures as the world did before it. The level distance of 512, the rule for trees, the walk and the far plane are costed. In the frames a flight records nothing is held back and no border is seen from the coarser side. In the lap before them, where land is new, both happen. Pictures of those frames were then searched for the gaps that the rule for trees can open, and the gaps are there: with the rule, a tree beside a section that is held back shows one in 9 of 28 pictures, and with trees kept solid none shows in 34.
 
-The work is three commits on the branch `jefers/phase-2-levels`, after `2c66c7a`. Each builds. Nothing is pushed.
+The work is four commits on the branch `jefers/phase-2-levels`, after `2c66c7a`. Each builds. Nothing is pushed.
 
 | Commit | What |
 |---|---|
 | `98ba68c` | Step 13: the walk's two counts over a whole play, the lap included |
 | `481c352` | `bench/bench.sh` can start a play from another archived world |
 | `14a5322` | Step 14: a debug view that shows holes, and pictures of the lap |
+| `d670d29` | Step 15: the hole view keeps the LOD's near edge closed, and holes are counted by piece |
 
 The first nine flights were flown with the code as session 4 left it. The last five have step 13, which only counts.
 
@@ -605,16 +606,61 @@ This is the hitch STATUS.md has open for session 6.
 - The counts say how often the rule for trees *could* show a gap, not whether one shows: with trees kept solid, where no gap can open, the borders are as many.
 - **Sections looked at and left**, a frame, in the recorded frames: 199 and 29 at 512, 282 and 35 at 768, 530 and 39 with level 0 alone, and 189 and 28 with the far plane left alone.
 
-### The search for gaps: built, not played
+### The search for gaps
 
-STATUS.md asked that, if borders are seen from the coarser side, the pictures be searched for the gaps the rule for trees can open there. They are seen, in the lap. No picture exists of such a frame, so step 14 builds what takes and searches them.
+STATUS.md asked that, if borders are seen from the coarser side, the pictures be searched for the gaps the rule for trees can open there. They are seen, in the lap. No picture existed of such a frame, so step 14 built what takes and searches them, and twelve plays were played: five, the same five again after step 15, and two in the normal view.
 
-- **`-Polivine.debug.showHoles=true`** draws the faces that look away from the camera as well, in magenta. Seen from outside, a closed surface never shows one. So a magenta pixel is a hole: the eye went in through a face that is missing. A gap of the rule for trees is such a hole, in the side of the finer land's leaves.
+**What was built.**
+
+- **`-Polivine.debug.showHoles=true`** draws the faces that look away from the camera as well, in magenta. Seen from outside, a closed surface never shows one. So a magenta pixel is a hole: the eye went in through a face that is missing.
 - **`-Polivine.bench.lapShots=N`** takes a picture of up to N frames of the lap in which a border is seen from the coarser side, 30 frames apart or more, and writes the LOD's state at each.
-- **`bench/count_holes.py`** counts the magenta pixels of a picture and gives the box around them.
-- **What it should show, and does not yet.** Magenta is expected wherever a mesh is late, at any level and with either rule, and where the LOD's near edge cuts through water or a cave. So the plays compare the rule for trees with trees kept solid, after a control: the scene `levels` without its seam walls must show magenta, and with them none.
-- **Checked so far:** the mod builds, and the shader's source compiles on the dev Mac's Metal device, outside the game. Nothing was played.
-- **The five plays,** some ten minutes: `bench/bench.sh scene levels lod-holes-noseams -Polivine.debug.showHoles=true -Polivine.debug.noSeams=true`, the same without `noSeams`, `bench/bench.sh scene strip lod-holes-strip -Polivine.debug.showHoles=true`, then `bench/bench.sh shots lod-holes-lap -Polivine.bench.prelap=true -Polivine.bench.lapShots=40 -Polivine.debug.showHoles=true` and the same with `-Polivine.debug.solidTrees=true`.
+- **`bench/count_holes.py`** counts the magenta pixels of a picture and the pieces they fall into, by size.
+
+**The view as step 14 built it was wrong, and step 15 corrects it.** Played for the first time, it showed magenta wherever the LOD is cut at the clip radius, where the game's own terrain takes over. The cut opens the surface and no face is missing there.
+
+- In the scene `levels` with its seam walls, which should show none, the three pictures had 148, 584 and 128 magenta pixels, most of them along that cut.
+- In the lap a section held back near the camera gave thousands: 25,988 pixels with the rule for trees and 26,097 with trees kept solid, in two pictures of the same tick.
+- Step 15: with `showHoles` the sections that cross the clip radius are drawn whole. The walk is as it was, so the same frames are pictured. The first round's 76 pictures are kept apart and not counted below.
+
+**The control**, the scene `levels` from its three viewpoints, in magenta pixels:
+
+| Viewpoint | With seam walls | Without them (`noSeams`) | Largest piece with, and without |
+|---|---|---|---|
+| `along` | 101 | 133 | 3 and 5 pixels |
+| `high` | 91 | 139 | 42 and 42 |
+| `low` | 39 | 50 | 2 and 4 |
+
+- Without its seam walls each picture has 11 to 48 magenta pixels more, in pieces of up to 8 pixels along the border between levels. So the view shows a hole that is known to be there.
+- With them the magenta is pieces of 1 to 4 pixels, and one piece of 42 pixels at the lower edge of `high`. That piece is at the land under the camera, which nobody draws from that height; the row is in STATUS.md since session 3. That it is this is a reading of the picture.
+
+**The lap, with the rule for trees and with trees kept solid.** One play each; a picture is a frame in which one or more borders are seen from the coarser side.
+
+| | The rule for trees | Trees kept solid |
+|---|---|---|
+| Pictures | 28 | 34 |
+| Magenta pixels, all pictures | 4,400 | 1,497 |
+| Magenta pixels a picture, median, and least to most | 60.5, 4 to 1,950 | 37, 1 to 136 |
+| Pictures with a piece of 5 pixels or more | 9 | 1 |
+| Pieces of 5 to 20 pixels, of 21 to 100, of 101 to 1,000, and larger | 25, 9, 5 and 1 | 1, 0, 0 and 0 |
+| The largest piece | 1,054 pixels, in a box of 39 by 38 | 5 pixels |
+
+- **The rule for trees opens gaps, and trees kept solid do not.** The pieces of 5 pixels or more are trees: in the four pictures that were cropped and looked at, each is the inside of a tree's leaves, seen through the side that faces a coarser section.
+- **The gap is wider than session 3 reasoned.** It reasoned a gap one finer column wide. Where the section beside the tree is three or four levels coarser, the whole side of a tree's crown is open: the largest piece is one, 39 pixels wide and 38 tall. Why, as a reading of the pictures and not checked in the code: the tree's own section draws no face where its neighbour of the same level has leaves, and the section drawn there, many levels coarser, has thinned those leaves away.
+- **The coarser section is a section held back.** In every one of the 120 pictures of the four plays of the lap after step 15, one or two sections are held back: a section drawn whole and coarse because a finer mesh under it is late. With the rule for trees, 6 of the 28 pictures have one drawn at level 3 and 4 have one at level 4, with columns 8 and 16 blocks wide, right beyond the game's own terrain. Without a mesh that is late, the benchmark's land is never drawn at those levels.
+- **How often** is in "The walk's counts": 3 to 4% of the frames of a lap, and none of the frames a flight records. In these four plays, 269 to 372 frames of 12,045 to 12,712.
+
+**How a gap looks in the normal view.** Two more plays of the lap took the same pictures without `showHoles`, and two ticks have a picture in all four plays. Each play loads the land at its own pace, so the pictures of a tick agree in the camera and not in every mesh.
+
+- **Tick 2,672, a tree in front of a wood.** Through the gap of 1,054 pixels the wood behind shows, green on green, and the tree's trunk stands without its leaves. At the game's own size it is hard to find.
+- **Tick 2,410, trees against the sky.** A tree with a gap of 234 pixels is in shreds, with the sky through it. It shows.
+- **In both, what stands out is the section held back**, a block of columns 8 or 16 wide beside the game's terrain, and behind it the wall at the edge of captured land. Both have their rows in STATUS.md.
+- A page sets the crops side by side: `run/screenshots/phase-2/session-5/index.html`.
+
+**In every picture, with either rule: single magenta pixels.** A still scene with every mesh there has them too.
+
+- The six pictures of the scene `strip` have 28 to 121 magenta pixels in 16 to 60 pieces, with no section held back and no border seen from the coarser side. The pieces are single pixels and lines one pixel tall, up to 22 pixels long, where two faces of a mesh meet.
+- In the normal view such a pixel shows what is behind the land. Not followed.
+- Some of them are only the hole view's: near the camera it draws the LOD under the game's own leaves, whose texture lets it show through.
 
 ### Memory and the workers
 
@@ -631,13 +677,18 @@ From the three flights at 512; the others agree unless said.
 
 - **A chunk's copy once took 2.1 to 4.6 ms** on the main thread in four of the ten flights of the LOD, where the longest is 0.1 to 0.3 ms in the other six. Five of session 2's fifteen flights have one of 1.5 to 5.8 ms as well, which nobody had read. It is outside the recorded frames, in which capture never took more than 0.17 ms. The budget is 0.3 ms a frame. Not followed.
 - **The first queue of flights stopped after one flight.** The game's launcher read the rest of the list from the queue's standard input. The queue was corrected and the other eight flown. It is a script outside the repository, as in session 2.
-- **The screen locked** between the last flight and the plays of step 14, some five minutes after the flight ended. Between two launches nothing keeps the display awake.
+- **The screen locked** between the last flight and the plays of step 14, some five minutes after the flight ended. Between two launches nothing keeps the display awake. The plays were played three and a half hours later, with `caffeinate -d` keeping it awake.
+- **`bench/count_holes.py` gave the box around the magenta upside down.** `sips` writes its BMP rows from the top, and the script took them from the bottom. Step 15 corrects it; the counts were right.
+- **A section held back is now photographed:** the pictures of the lap in the normal view are `lod-lap-view-lap-*.png`.
 
 ### Decided by the session, assumed until you say otherwise
 
 1. **The archived world stays the longer one.** A flight measures the same in it. The world as it was is still in `run/bench/world-before-session-4`, and `OLIVINE_BENCH_ARCHIVE` flies in it.
 2. **The probe is flown beside the baseline.** STATUS.md asked for a baseline. With the LOD off nothing times the GPU, so one flight of each was flown, and then one more probe in each world.
 3. **Two flights were added to the list:** trees kept solid, to cost the rule for trees on the same day and code, and the LOD in the world as it was.
+4. **The hole view draws the sections that cross the clip radius whole.** It is a debug view, and cut there it showed magenta where no face is missing.
+5. **Two plays in the normal view were added,** so that a gap can be judged as the player sees it.
+6. **Nothing was built against the gap.** Whether it is closed is yours to say; STATUS.md has it.
 
 ### Runs
 
@@ -646,5 +697,7 @@ From the three flights at 512; the others agree unless said.
 - 512: `20261212-053100-lod-far-ld512`, `20261212-053453-lod-far-ld512` and `20261212-053845-lod-far-ld512`. With step 13's counts: `20261212-061336-lod-play-ld512`. In the world as it was: `20261212-060945-lod-oldworld-ld512`.
 - 768 and level 0 alone: `20261212-054236-lod-far-ld768` and `20261212-054628-lod-far-ld4096`.
 - The walk going everywhere, the far plane left alone and trees kept solid: `20261212-055020-lod-far-walkall`, `20261212-055412-lod-far0-ld512` and `20261212-061729-lod-far-solid`.
+- The search for gaps, the first round, with the view as step 14 built it: `20261212-094913-lod-holes-noseams`, `20261212-095031-lod-holes`, `20261212-095145-lod-holes-strip`, `20261212-095255-lod-holes-lap` and `20261212-095450-lod-holes-lap-solid`. Its 76 pictures are in `run/screenshots/phase-2/session-5/first-view/`.
+- The search for gaps, with step 15: `20261212-100141-lod-holes-noseams`, `20261212-100255-lod-holes`, `20261212-100408-lod-holes-strip`, `20261212-100519-lod-holes-lap` and `20261212-100713-lod-holes-lap-solid`. In the normal view: `20261212-101041-lod-lap-view` and `20261212-101235-lod-lap-view-solid`. Their 148 pictures, the crops and the page are in `run/screenshots/phase-2/session-5/`.
 
 The logs and raw files are in `run/bench/results/`. Git ignores `run/`, so they exist only on the dev Mac. The figures are `bench/summarize.py`'s; of the three at 512, each is the middle one for that measure.
