@@ -195,7 +195,8 @@ public final class LodRenderer implements MainPass.Drawer {
 	/**
 	 * Debug: with {@code -Dolivine.debug.showHoles=true} the faces that look away from the camera are drawn too, in
 	 * magenta. Seen from outside, a closed surface never shows one, so magenta in a picture is a hole: the eye went
-	 * in through a face that is missing.
+	 * in through a face that is missing. The sections that cross the clip radius are then drawn whole, because
+	 * cutting them there opens the surface where nothing is missing.
 	 */
 	private static final boolean SHOW_HOLES = Boolean.getBoolean("olivine.debug.showHoles");
 	/**
@@ -832,7 +833,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.matrix.m21(-this.matrix.m21());
 		this.matrix.m31(-this.matrix.m31());
 		this.matrix.get(0, out);
-		out.putFloat(64, this.clipSquared);
+		out.putFloat(64, SHOW_HOLES ? 0.0F : this.clipSquared);
 		out.putFloat(68, DEPTH_SCALE);
 		out.putFloat(72, (LEVEL_TINT ? 1.0F : 0.0F) + (SHOW_HOLES ? 2.0F : 0.0F));
 		out.putFloat(76, this.farSquared);

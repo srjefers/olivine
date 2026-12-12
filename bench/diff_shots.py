@@ -20,7 +20,7 @@ LIMIT = 8
 
 
 def read(png, work, name):
-    """Returns the picture's width, height, bytes per pixel and rows of bytes, blue first."""
+    """Returns the picture's width, height, bytes per pixel and rows of bytes from the top down, blue first."""
     bmp = os.path.join(work, name + ".bmp")
     subprocess.run(["sips", "-s", "format", "bmp", png, "--out", bmp], check=True, capture_output=True)
     with open(bmp, "rb") as file:
@@ -30,6 +30,9 @@ def read(png, work, name):
     step = struct.unpack_from("<H", data, 28)[0] // 8
     stride = (width * step + 3) & ~3
     rows = [data[start + y * stride:start + y * stride + width * step] for y in range(abs(height))]
+    # A BMP file with a positive height has its rows from the bottom up. sips writes a negative one.
+    if height > 0:
+        rows.reverse()
     return width, abs(height), step, rows
 
 
