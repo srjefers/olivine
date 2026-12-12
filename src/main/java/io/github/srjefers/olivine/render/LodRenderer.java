@@ -193,6 +193,12 @@ public final class LodRenderer implements MainPass.Drawer {
 	/** Debug: with {@code -Dolivine.debug.noSeams=true} no seam wall is drawn, to see what the seam walls close. */
 	private static final boolean NO_SEAMS = Boolean.getBoolean("olivine.debug.noSeams");
 	/**
+	 * Debug: with {@code -Dolivine.debug.showHoles=true} the faces that look away from the camera are drawn too, in
+	 * magenta. Seen from outside, a closed surface never shows one, so magenta in a picture is a hole: the eye went
+	 * in through a face that is missing.
+	 */
+	private static final boolean SHOW_HOLES = Boolean.getBoolean("olivine.debug.showHoles");
+	/**
 	 * Debug: with {@code -Dolivine.debug.forceLevel=n} every place beyond the loaded chunks is drawn at level n,
 	 * whatever its distance, to look at one level alone.
 	 */
@@ -381,6 +387,11 @@ public final class LodRenderer implements MainPass.Drawer {
 
 	public long lastQuads() {
 		return this.lastQuads;
+	}
+
+	/** Borders with finer land that the last frame listed looks at from the coarser side. Render thread. */
+	public int coarseSideBordersNow() {
+		return this.coarseSideBorders;
 	}
 
 	/** For the debug log: the sections and quads held of each level, and those the last frame drew. Render thread. */
@@ -761,6 +772,10 @@ public final class LodRenderer implements MainPass.Drawer {
 				| (z0 < 0.0F ? 16 : 0)
 				| (z1 > 0.0F ? 32 : 0)
 				| seams << QuadList.SEAM;
+			if (SHOW_HOLES) {
+				// Every face of the section, so that the ones that look away are there to be seen through a hole.
+				runs |= (1 << QuadList.SEAM) - 1;
+			}
 			// A section that crosses either end of the LOD is cut there pixel by pixel.
 			int flags = (node.nearSquared < this.clipSquared || node.farthestSquared > this.farSquared ? LodNative.DRAW_CLIPPED : 0)
 				| level << LodNative.DRAW_LEVEL_SHIFT;
@@ -819,7 +834,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.matrix.get(0, out);
 		out.putFloat(64, this.clipSquared);
 		out.putFloat(68, DEPTH_SCALE);
-		out.putFloat(72, LEVEL_TINT ? 1.0F : 0.0F);
+		out.putFloat(72, (LEVEL_TINT ? 1.0F : 0.0F) + (SHOW_HOLES ? 2.0F : 0.0F));
 		out.putFloat(76, this.farSquared);
 		return draws;
 	}

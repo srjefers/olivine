@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -112,6 +113,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	public static volatile BooleanSupplier lodIdle = () -> true;
 	/** Set by the LOD: false while a chunk the client has loaded waits to be copied. */
 	public static volatile BooleanSupplier lodCaptured = () -> true;
+	/** Set by the LOD: the borders between levels that the frame in hand looks at from the coarser side. */
+	public static volatile IntSupplier lodCoarseSideBorders = () -> 0;
 	/**
 	 * Set by the LOD: writes its state to the log. The line gives the GPU time of the passes finished since the
 	 * line before it, so the driver asks for one when it begins to stand at a stop and one when it takes the picture.
@@ -147,6 +150,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	private long stillLodCpuNs;
 	/** The file name of a screenshot to take at the end of the current frame, or null. */
 	private String pendingShot;
+	/** Pictures taken during the lap so far, and the frames since the last of them. */
+	private int lapShots;
+	private int framesSinceLapShot = LAP_SHOT_GAP;
+	/** At least this many frames lie between two pictures of the lap, so that they spread over it. */
+	private static final int LAP_SHOT_GAP = 30;
 	private long lastFrameNs;
 
 	private BenchDriver() { }
@@ -217,6 +225,18 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			this.pendingShot = null;
 			Minecraft mc = Minecraft.getInstance();
 			Screenshot.grab(mc.gameDirectory, file, mc.gameRenderer.mainRenderTarget(), 1, message -> { });
+		}
+		if (this.phase == Phase.PRELAP && this.lapShots < BenchConfig.LAP_SHOTS && this.framesSinceLapShot++ >= LAP_SHOT_GAP) {
+			// The LOD's pass for this frame is already encoded, so the count is this frame's.
+			int borders = lodCoarseSideBorders.getAsInt();
+			if (borders > 0) {
+				this.framesSinceLapShot = 0;
+				Minecraft mc = Minecraft.getInstance();
+				String shot = BenchConfig.VARIANT + "-lap-" + String.format("%02d", ++this.lapShots) + ".png";
+				Screenshot.grab(mc.gameDirectory, shot, mc.gameRenderer.mainRenderTarget(), 1, message -> { });
+				Olivine.LOG.info("Lap screenshot {} at tick {} of the lap: {} borders seen from the coarser side", shot, this.prelapTick, borders);
+				lodLog.run();
+			}
 		}
 	}
 

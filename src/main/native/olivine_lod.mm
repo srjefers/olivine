@@ -57,7 +57,7 @@ struct Frame {
     float4x4 clipFromCamera;
     float clipRadiusSquared;
     float depthScale;
-    float levelTint;
+    float debug;
     float farRadiusSquared;
 };
 
@@ -106,10 +106,16 @@ vertex VertexOut lod_vertex(uint vertexId [[vertex_id]],
     // further away. Where it lies exactly on real terrain, the terrain wins.
     out.position.z *= frame.depthScale;
     float3 rgb = float3(float(quad.color & 255), float((quad.color >> 8) & 255), float((quad.color >> 16) & 255));
-    if (frame.levelTint > 0.5 && level > 0) {
+    uint debug = uint(frame.debug);
+    if ((debug & 1u) != 0 && level > 0) {
         rgb = mix(rgb, kLevelTint[min(level, 4u)], 0.4);
     }
     out.color = float4(rgb * (kShade[face] / 255.0), 1.0);
+    // Debug: a face that looks away from the camera is drawn in magenta. Seen from outside, a closed
+    // surface never shows one, so magenta marks a hole: the eye went in through a face that is missing.
+    if ((debug & 2u) != 0 && dot(cross(kFirstEdge[face], kSecondEdge[face]), fromCamera) > 0.0) {
+        out.color = float4(1.0, 0.0, 1.0, 1.0);
+    }
     out.fromCamera = fromCamera.xz;
     return out;
 }
@@ -135,7 +141,8 @@ struct FrameHeader {
     float clipFromCamera[16];
     float clipRadiusSquared;
     float depthScale;
-    float levelTint;
+    // Debug bits: 1 tints each level above 0, 2 draws the faces that look away from the camera, in magenta.
+    float debug;
     float farRadiusSquared;
 };
 
@@ -427,7 +434,8 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
         [encoder setDepthStencilState:context->depthState];
         // The Y flip in the matrix turns the quads' counter-clockwise faces clockwise.
         [encoder setFrontFacingWinding:MTLWindingClockwise];
-        [encoder setCullMode:MTLCullModeBack];
+        // Faces that look away are culled, unless the frame asks to see them, to show holes.
+        [encoder setCullMode:(static_cast<int>(header->debug) & 2) != 0 ? MTLCullModeNone : MTLCullModeBack];
         [encoder setVertexBuffer:table offset:0 atIndex:1];
         [encoder setVertexBytes:header length:sizeof(FrameHeader) atIndex:2];
         [encoder setFragmentBytes:header length:sizeof(FrameHeader) atIndex:2];

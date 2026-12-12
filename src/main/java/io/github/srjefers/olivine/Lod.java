@@ -124,6 +124,7 @@ public final class Lod {
 		};
 		BenchDriver.lodIdle = Lod::idle;
 		BenchDriver.lodCaptured = () -> capture.waiting() == 0;
+		BenchDriver.lodCoarseSideBorders = renderer::coarseSideBordersNow;
 		BenchDriver.lodLog = () -> {
 			if (level != null) {
 				logState();

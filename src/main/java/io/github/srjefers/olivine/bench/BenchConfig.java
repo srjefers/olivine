@@ -53,6 +53,11 @@ public final class BenchConfig {
 	 * land of the whole route behind them.
 	 */
 	public static final boolean PRELAP = Boolean.getBoolean("olivine.bench.prelap");
+	/**
+	 * During that lap, take a picture of up to this many frames in which the LOD looks at a border between two
+	 * levels from the coarser side, to search them for holes. Land is new in the lap, so a mesh can be late there.
+	 */
+	public static final int LAP_SHOTS = Integer.getInteger("olivine.bench.lapShots", 0);
 	/** The render distance the driver sets. The benchmark's is 12; other values are for trying out changes to it. */
 	public static final int RENDER_DISTANCE = Integer.getInteger("olivine.bench.renderDistance", 12);
 	/** In SHOTS, stand at this many points spread evenly over the route instead of at the fixed viewpoints. */
