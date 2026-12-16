@@ -22,6 +22,7 @@ final class FrameLog {
 	private final long[] lodCpuNs;
 	private final long[] footprintBytes;
 	private final long[] metalBytes;
+	private final long[] diskBytes;
 	private final long[] acquireNs;
 	private final long[] submitNs;
 	private final long[] presentNs;
@@ -44,6 +45,7 @@ final class FrameLog {
 		this.lodCpuNs = new long[capacity];
 		this.footprintBytes = new long[capacity];
 		this.metalBytes = new long[capacity];
+		this.diskBytes = new long[capacity];
 		this.acquireNs = new long[capacity];
 		this.submitNs = new long[capacity];
 		this.presentNs = new long[capacity];
@@ -87,6 +89,14 @@ final class FrameLog {
 		return this.count;
 	}
 
+	/** The bytes of the LOD's files for the frame added last, as the I/O thread last counted them. */
+	void setDisk(long bytes) {
+		if (this.count == 0 || this.overflow) {
+			return;
+		}
+		this.diskBytes[this.count - 1] = bytes;
+	}
+
 	/** The LOD's figures for the frame added last, in the order of LOD_COLUMNS. */
 	void setLod(long[] values) {
 		if (this.count == 0 || this.overflow) {
@@ -104,7 +114,7 @@ final class FrameLog {
 	 * added up, and {@code queueBusyNs} is the time during which at least one
 	 * of them was running.
 	 */
-	void write(Path file, Map<String, String> header, long[] lodGpuNs, long[] queueGpuNs, long[] queueBusyNs, long diskBytes)
+	void write(Path file, Map<String, String> header, long[] lodGpuNs, long[] queueGpuNs, long[] queueBusyNs)
 		throws IOException {
 		Files.createDirectories(file.getParent());
 		try (BufferedWriter w = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
@@ -128,7 +138,7 @@ final class FrameLog {
 					.append(lodGpuNs != null && i < lodGpuNs.length ? lodGpuNs[i] : -1L).append(',')
 					.append(this.footprintBytes[i]).append(',')
 					.append(this.metalBytes[i]).append(',')
-					.append(diskBytes).append(',')
+					.append(this.diskBytes[i]).append(',')
 					.append(this.focused[i]).append(',')
 					.append(this.acquireNs[i]).append(',')
 					.append(this.submitNs[i]).append(',')

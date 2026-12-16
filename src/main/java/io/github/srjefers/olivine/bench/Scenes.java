@@ -27,6 +27,7 @@ final class Scenes {
 			case "stripzoom" -> stripZoom();
 			case "leave" -> leave();
 			case "still" -> still();
+			case "restart" -> restart();
 			default -> List.of();
 		};
 	}
@@ -145,6 +146,15 @@ final class Scenes {
 			new BenchDriver.Stop("before", Route.at(0), true),
 			BenchDriver.Stop.leaving("leave", Route.at(0)),
 			new BenchDriver.Stop("after", Route.at(0), true));
+	}
+
+	/**
+	 * One picture where the route starts. Played once after the lap with an
+	 * empty store, and again in a new game without the lap and with the files
+	 * the first play left, it shows the land kept on disk across a restart.
+	 */
+	private static List<BenchDriver.Stop> restart() {
+		return List.of(new BenchDriver.Stop("view", Route.at(0), true));
 	}
 
 	/**

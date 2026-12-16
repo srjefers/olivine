@@ -113,6 +113,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	/** Set by the renderer: bytes the Metal device has allocated, or -1. */
 	public static volatile LongSupplier metalBytes = () -> -1L;
+	/** Bytes of the LOD's files of the world being played. */
+	public static volatile LongSupplier lodDiskBytes = () -> 0L;
 	/** Set by the renderer: GPU time of the LOD pass per recorded frame, or null. */
 	public static volatile Supplier<long[]> lodGpuNsByFrame = () -> null;
 	/**
@@ -181,6 +183,14 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	/** At least this many frames lie between two pictures of the lap, so that they spread over it. */
 	private static final int LAP_SHOT_GAP = 30;
 	private long lastFrameNs;
+	/** The frames of the first 30 seconds in a world, to compare joining with the LOD's files and without them. */
+	private static final long JOIN_WATCH_NS = 30_000_000_000L;
+	private long joinWatchStartNs = -1L;
+	private int joinFrames;
+	private int joinLate;
+	private long joinLongestNs;
+	private long joinLongestAtNs;
+	private long joinLodCpuMaxNs;
 
 	private BenchDriver() { }
 
@@ -214,6 +224,24 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		long drawableWait = drawableWaitNs.getAsLong();
 		this.stillFrames++;
 		this.stillLodCpuNs += lodCpu;
+		if (this.joinWatchStartNs >= 0L) {
+			long frame = nowNs - this.lastFrameNs;
+			this.joinFrames++;
+			if (frame > 16_667_000L) {
+				this.joinLate++;
+			}
+			if (frame > this.joinLongestNs) {
+				this.joinLongestNs = frame;
+				this.joinLongestAtNs = nowNs - this.joinWatchStartNs;
+			}
+			this.joinLodCpuMaxNs = Math.max(this.joinLodCpuMaxNs, lodCpu);
+			if (nowNs - this.joinWatchStartNs >= JOIN_WATCH_NS) {
+				Olivine.LOG.info("The first {} s in the world: {} frames, {} over 16.7 ms, the longest {} ms at {} s; the LOD's longest on the render thread {} us",
+					JOIN_WATCH_NS / 1_000_000_000L, this.joinFrames, this.joinLate, String.format("%.2f", this.joinLongestNs / 1e6),
+					String.format("%.1f", this.joinLongestAtNs / 1e9), this.joinLodCpuMaxNs / 1000L);
+				this.joinWatchStartNs = -1L;
+			}
+		}
 		if (this.phase == Phase.FLY) {
 			Minecraft mc = Minecraft.getInstance();
 			this.log.add(
@@ -234,6 +262,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 				capture);
 			lodCapCounts.accept(this.lodValues);
 			this.log.setLod(this.lodValues);
+			this.log.setDisk(lodDiskBytes.getAsLong());
 			frameIndexSink.accept(this.log.count());
 		}
 		this.lastFrameNs = nowNs;
@@ -378,6 +407,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 		LocalPlayer player = mc.player;
 		Olivine.LOG.info("Entered the world at {} {} {}", player.getX(), player.getY(), player.getZ());
+		this.joinWatchStartNs = System.nanoTime();
+		this.joinFrames = 0;
+		this.joinLate = 0;
+		this.joinLongestNs = 0L;
+		this.joinLodCpuMaxNs = 0L;
 		if (this.reentering) {
 			// Back in the world a stop left: the stops go on after it.
 			this.reentering = false;
@@ -727,6 +761,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		header.put("warmup_ticks", Integer.toString(Route.WARMUP_TICKS));
 		header.put("measured_ticks", Integer.toString(Route.MEASURED_TICKS));
 		header.put("prelap", BenchConfig.PRELAP ? "one lap at " + PRELAP_SPEED + "x" : "none");
+		// Whether the play began with the LOD's files of an earlier play, which the launcher empties unless asked not to.
+		header.put("lod_store_at_start", System.getProperty("olivine.bench.store", "not said"));
 		header.putAll(rendererInfo.get());
 		long[][] queue = queueGpuNsByFrame.get();
 		if (queue != null) {
@@ -742,7 +778,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 		Path out = mc.gameDirectory.toPath().resolve(BenchConfig.OUT);
 		try {
-			this.log.write(out, header, lodGpuNsByFrame.get(), queue == null ? null : queue[0], queue == null ? null : queue[1], 0L);
+			this.log.write(out, header, lodGpuNsByFrame.get(), queue == null ? null : queue[0], queue == null ? null : queue[1]);
 			Olivine.LOG.info("BENCH DONE: {} frames written to {}", this.log.count(), out);
 		} catch (Exception e) {
 			Olivine.LOG.error("BENCH FAILED: could not write " + out, e);
