@@ -701,3 +701,179 @@ From the three flights at 512; the others agree unless said.
 - The search for gaps, with step 15: `20261212-100141-lod-holes-noseams`, `20261212-100255-lod-holes`, `20261212-100408-lod-holes-strip`, `20261212-100519-lod-holes-lap` and `20261212-100713-lod-holes-lap-solid`. In the normal view: `20261212-101041-lod-lap-view` and `20261212-101235-lod-lap-view-solid`. Their 148 pictures, the crops and the page are in `run/screenshots/phase-2/session-5/`.
 
 The logs and raw files are in `run/bench/results/`. Git ignores `run/`, so they exist only on the dev Mac. The figures are `bench/summarize.py`'s; of the three at 512, each is the middle one for that measure.
+
+## Session 6, 2026-12-16: the VRAM cap
+
+**Where it stands.** The LOD's Metal memory has a cap, 768 MB by default, and stays under it. At the cap the land farthest away gives up its finer meshes first and is drawn coarser, as a shorter level distance would draw it. A mesh dropped or refused is asked for again when the camera comes near it. When a world is left or the LOD goes inactive, the memory goes back to the device, measured with the device's own figure. With the default cap the benchmark flight costs what it did in session 5 on the GPU and in frames, and 0.0025 ms more of the render thread, whose cause was not found. The loop of 30 minutes is ready and was tried for 5 minutes. It is flown after the review of the code, which has not happened yet. The tool summarised the conversation while the last flights ran, so the session wrote this and stopped, which is also where its first stop was planned.
+
+The work is eleven commits on the branch `jefers/phase-2-levels`, after `d8dd08a`. Each builds.
+
+| Commit | What |
+|---|---|
+| `42dd0c4` | Step 16: the LOD's GPU memory goes back when no world is drawn |
+| `2cc1742` | Step 17: the VRAM cap |
+| `93ceb5a` | Bench: the loop's length, the cap's figures per frame, and a scene that leaves the world |
+| `11511f1` | Step 18: a change of world reported off the render thread waits for the frame |
+| `979ef12` | Step 19: Metal objects are touched inside autorelease pools |
+| `7b58b45` | Step 20: the debug cap goes down to 20 MB |
+| `c76db15` | Bench: a scene that stands still for two minutes |
+| `c18d9d0` | Step 21: the cap keeps or drops the four sections under one together |
+| `67984f8` | Step 22: under the cap, finer land is drawn only under a mark of its own |
+| `0911aa1` | Step 23: no ranking while everything fits with room to spare |
+| `c2a633e` | Bench: pictures of the lap at given ticks |
+
+Steps 21 and 22 came from the first flights at small caps, flown with step 20, and step 23 from the first flights with the default cap; what they showed is under "Gaps" and "The default cap" below.
+
+### What the cap counts
+
+- **Every Metal buffer the LOD makes:** the blocks of 8 MB that hold the quads, the index buffer of 192 KB, and the draw tables, 16 to 32 KB each, one for each pass on the GPU. The LOD makes no texture. The native side adds each buffer's `allocatedSize` to one counter when it makes it and takes it off when it lets go of it. The log and each frame of a flight carry the counter.
+- **Against the device's figure.** Metal's `currentAllocatedSize` for the whole device counts the game's memory too. In a play it rose by 8,192 KB with each block the LOD made, to the KB, from 695,392 KB with 2 blocks to 801,904 with 15, when the LOD's own counter read 123,104 KB (`20261216-120617-lod-leave`).
+- **The cap.** 768 MB; `-Polivine.debug.vramCap=N` sets another, in MB, from 20 to 8,192. The blocks may take the cap less 4 MB, which is left to the index buffer and the draw tables: 95 blocks, 760 MB, by default. When they are all made and full, a new mesh is refused.
+
+### How the cap chooses
+
+- **A budget for the meshes.** The renderer keeps the meshes under the blocks less an eighth of them, at least two blocks and at most half: 665 MB by default, 40 MB with a cap of 64 and 8 MB with a cap of 20. What the budget leaves of the blocks is room for meshes on their way in, for ranges the GPU may still read and for the gaps between ranges.
+- **A rank for each section.** The distance across the ground from the camera to the nearest point of the section above it, over the distance out to which the section's own level is drawn: 512 blocks for level 0, 1,024 for level 1 and so on. Under 1, the walk wants the section. The four sections under one share a rank, so they are kept or dropped together, as the walk draws them only all together. A larger rank is land farther away, and at the same distance a finer level.
+- **Three marks.** The render thread ranks a thirty-second of the sections each frame, at least 64, and adds each one's bytes into a table by rank, the meshes held and the ones missing alike. The table has eight steps for each doubling of the rank squared. When all are ranked, the rank at which the table passes the budget is where meshes are dropped. Three steps under it, about 10 to 15% nearer, missing ones are asked for again. Two steps under that, finer land stops being drawn. While everything fits there are no marks.
+- **Dropping.** A mesh ranked at or past the first mark goes, with the three beside it, if the section above has a mesh that covers it. The section above is drawn in its place. The top level is never dropped. A range the GPU may still read is freed when the last pass that drew it has finished, as before; a mesh that arrives ranked past the mark is dropped at once and was never drawn.
+- **Asking again.** A dropped or refused mesh ranked under the second mark is asked for again while the budget has room for it. The render thread puts its key on a queue that takes no lock and wakes a worker. After a refusal it waits 120 frames; an answer that has not come in 600 frames is taken as lost.
+- **Drawing.** The walk splits a section only where the sections under it are ranked under the third mark. So what is drawn ends at one distance for each level, as with a shorter level distance shortened by the same share at every level, and a mesh asked for has come before the walk needs it. Meshes held between the third mark and the first are kept and not drawn.
+- **No endless loop.** The marks follow where the camera is, not what is held. A mesh asked for again is ranked three steps under the mark at which it would be dropped, so it stays until the camera moves away from it.
+- **While everything fits** with room to spare, nothing is ranked: no mark is set, no mesh is missing and the meshes fill less than half the budget. The benchmark with the default cap holds a sixth of it.
+- **Memory back to the device.** A worker lets go of the blocks under the arena's lock once no range is in use, which happens when no world is drawn: a world left, the Nether, or a pass that failed. The render thread looks once every 60 frames and hands the work to a worker. Inside a world the blocks made stay, up to the cap.
+
+### Leaving a world, the Nether and a failed pass
+
+The device's figure just before and while the LOD holds nothing, with the default cap after the lap, 15 blocks:
+
+| Play | Before | After | What the LOD let go of |
+|---|---|---|---|
+| A failed pass (`failPass`), same world and view, a second later | 801,904 KB | 678,992 KB | 122,912 KB: 15 blocks and 32 KB of draw tables |
+| The world left, on the title screen | 801,904 KB | 646,480 KB | the same; the game let go of 32,512 KB of its own |
+| The Nether | 801,904 KB | 416,848 KB | the same, by the LOD's log; the game let go of the overworld's |
+
+- **The world opened again** starts from no block, and the LOD fills again: 2 blocks at the stop after it.
+- **Two faults were found on the way,** both by the device's figure. First, Fabric reports a lost connection on the network thread. There `enter(null)` started the LOD over: with the debug checks on, the renderer's reset threw and the meshes stayed counted, so nothing was let go of; without them, the reset would have run on the network thread while the render thread drew. The event now does nothing off the render thread, and the frame starts over when it sees the level go (step 18). The thread is in the log: `Netty Local IO #1`. Second, with the blocks let go of, the device's figure did not fall: 769,360 KB on the title screen with the LOD at 192 KB, the same as with all 15 blocks held. A worker read a block's memory, `contents`, on a thread with no autorelease pool, which left the buffer in the thread's pool until the thread ends, and a worker lives as long as the game. A check program outside the repository showed it: with a pool the device's figure falls at once; without one, only when the thread ends. Every native function that touches a Metal object now has its own pool (step 19).
+
+### The default cap costs what session 5 did
+
+Three flights each, with the middle one and the range. Session 5's are `lod-far-ld512`, with the same code but for this session's.
+
+| | Pass on the GPU, median and p99 | GPU busy with a frame | LOD on the render thread, median and p99 | Sections, quads | Held | Hitches |
+|---|---|---|---|---|---|---|
+| Session 6, step 23 | 1.77 ms (1.74 to 1.78), 2.27 | 4.68 ms (4.64 to 4.69) | 0.0605 ms (0.0604 to 0.0612), 0.106 | 104, 624,560 | 128.2 MB, 6.99 million quads | 0, 0, 0 |
+| Session 6, step 22 | 1.78 ms (1.77 to 1.78), 2.25 | 4.71 ms (4.70 to 4.77) | 0.0622 ms (0.0617 to 0.0625), 0.110 | 104, 624,533 | the same | 0, 0, 0 |
+| Session 6, step 20 | 1.77 ms (1.76 to 1.77), 2.32 | 4.70 ms (4.67 to 4.71) | 0.0619 ms (0.0618 to 0.0621), 0.108 | 104, 624,562 | the same | 0, 1, 0 |
+| Session 5 | 1.77 ms (1.76 to 1.79), 2.24 | 4.65 ms (4.60 to 4.74) | 0.058 ms (0.0575 to 0.0580), 0.104 | 104, 624,569 | 128 MB, 7.00 million quads | 0, 0, 0 |
+
+- **Frames.** The median frame is 8.25 to 8.28 ms and p99 9.49 to 9.51 in all nine, at 120 frames per second; the one hitch, 16.95 ms, is of the kind in "Open". Each of the three flights at 20 MB has one too, of 16.7 to 17.3 ms, and the loop's short pass one; no other flight of the session has any.
+- **The render thread** takes 0.0025 ms more than in session 5, 4%, outside the range of its three flights. Step 23 stops the ranking while everything fits; these flights ranked nothing, and the render thread took 0.0017 ms less than with step 22. What the rest is was not found: the walk looks at the same 199 sections a frame. It is in "Open" for the rest of the session.
+- **Memory.** The LOD holds 128.2 MB in 16 blocks, nothing dropped or refused. The device peaks at 791 MB, as in session 5.
+
+### A cap under what a flight holds: 64 MB
+
+A flight holds 128 MB with the default cap. Where the route starts, the walk wants 50.5 MB of meshes. A cap of 64 MB gives 7 blocks, 56 MB, and a budget of 40 MB, so the cap is at work all along the route. One flight with steps 21 and 22, `20261216-125937-lod-cap64`:
+
+- **Memory.** The LOD held 56.2 MB in every frame, never more; the device read 719 MB at its peak, against 791 with the default cap. The meshes came to 37 to 41 MB, at most 1.2 MB over the budget between two rankings, inside the blocks. No mesh was refused.
+- **Drops and asks.** In the 2 measured minutes, 556 meshes were dropped and 571 asked for again, 84 to 105 of each in every 20 seconds, as the camera moved along. None was dropped as it arrived.
+- **What it drew.** 63 sections and 374,406 quads a frame, against 104 and 624,562. Where the route starts, level 0 was kept out to 384 blocks and drawn out to 314 ("Standing still" below). Level 3, which the default draws in a few frames of the lap, was drawn in 17,101 of the play's 26,357 frames.
+- **Cost.** The pass took 1.20 ms on the GPU, 1.55 at p99; the GPU was busy with a frame for 4.26 ms; the LOD took 0.049 ms of the render thread, 0.088 at p99. 120 frames per second, no hitch.
+- **The walk.** No section was drawn whole because the cap had taken the meshes under it. A border was seen from the coarser side in 267 frames of the play, all in the lap, against 211 to 369 with the default cap.
+
+### A cap under what a frame draws: 20 MB
+
+A frame of the default draws 624,562 quads, 9.5 MB. A cap of 20 MB gives two blocks and a budget of 8 MB: not even what one frame draws fits. One flight with steps 21 and 22, `20261216-130329-lod-cap20`:
+
+- **Memory.** The LOD held 16.2 MB in every frame; the device read 679 MB at its peak. The meshes came to 9.2 to 9.9 MB, up to 1.9 MB over the budget, inside the two blocks. No mesh was refused.
+- **Drops and asks.** 8,073 meshes dropped and 309 asked for again in the 2 measured minutes, 38 to 70 asks in every 20 seconds. Of the play's 16,802 drops, 15,413 were meshes dropped as they arrived: the workers mesh the land again when its chunks load again, as they do at every cap, and here most of it is ranked past the mark.
+- **What it drew.** 11 sections and 77,994 quads a frame. Level 0 was kept out to 64 blocks and drawn out to 53, inside the game's own terrain, so none of it shows; level 4 was drawn in 25,071 of the play's 26,392 frames.
+- **Cost.** The pass took 0.37 ms on the GPU; the GPU was busy with a frame for 3.48 ms; the LOD took 0.029 ms of the render thread. 120 frames per second, one hitch of 16.7 ms.
+- **The walk.** A section was drawn whole because the cap had taken the meshes under it in 443 frames of the play, and a border was seen from the coarser side in 1,219, against 211 to 369 with the default cap. At this cap a step of rank is only a few blocks of level 0 and 1, so the camera passes the mark for drawing before an asked mesh has come more often than at 64 MB.
+
+### Standing still
+
+The scene `still` flies the lap, takes a picture where the route starts, stands there for two minutes writing the LOD's state every 5 seconds, and takes the picture again. With steps 21 and 22:
+
+| Cap | The LOD held | Meshes, of what the walk wants there | Level 0 kept out to, drawn out to | In the 130 s standing |
+|---|---|---|---|---|
+| 768 MB | 123,104 KB in 15 blocks | 109,219 KB, all | everywhere, 512 blocks | nothing dropped, asked for or made |
+| 64 MB | 57,568 KB in 7 blocks | 37,331 KB of 51,726 | 384 blocks, 314 | the same |
+| 20 MB | 16,608 KB in 2 blocks | 6,868 KB of 51,726 | 64 blocks, 53 | the same |
+
+- **Every count stood still** from the first line written there to the last: drops, asks, refusals, and the count of meshes the workers made. No section was drawn whole because the cap had taken the meshes under it, and no border was seen from the coarser side. The game ran at 120 frames per second.
+- At 20 MB, level 0 and most of level 1 lie inside the game's own terrain, which reaches 192 blocks, so the LOD shows levels 2 to 4 there.
+
+### Gaps
+
+Two counts of the walk tell where a gap can open: a section drawn whole because the cap had taken the meshes under it, and a border seen from the coarser side, where session 5 found that the rule for trees opens one. Each flight counts frames over the whole play of about 26,300, the lap before the measured frames included:
+
+| Code | Cap | Frames with a section held back by the cap | Frames with a border seen from the coarser side |
+|---|---|---|---|
+| Step 20 | 768 MB | 0, 0, 0 | 328, 277, 231 |
+| Step 20 | 64 MB | 20,915 | 4,859 |
+| Step 20 | 20 MB | 25,995 | 6,715 |
+| Step 21 | 64 MB | 20,166 | 702 |
+| Step 21 | 20 MB | 25,998 | 1,597 |
+| Step 22 | 64 MB | 0 | 267 |
+| Step 22 | 20 MB | 443 | 1,219 |
+| Step 22 | 768 MB | 0, 0, 0 | 211, 239, 253 |
+| Step 23 | 768 MB | 0, 0, 0 | 369, 342, 296 |
+
+- **Step 20 dropped a mesh alone.** The walk draws the four sections under one all together or not at all, so the section above was drawn whole wherever one of its four was gone, in nearly every frame. Step 21 drops the four together, and the borders seen from the coarser side fell to a seventh. Sections were still held back in most frames: the walk wanted land the cap had dropped. With step 22 the walk splits a section only under the cap's mark for drawing, and at 64 MB nothing is held back by the cap and borders are seen from the coarser side about as often as with the default cap, all in the lap. With the default cap it is 211 to 369 frames a play, 1 in 70 to 1 in 120, from one flight to the next.
+- **In the frames a flight records,** none of either at 64 MB and at the default cap; at 20 MB a border was seen from the coarser side in 16 of the 16,798.
+- **Pictures in the hole view,** with trees kept solid so that the gap the rule for trees opens is not counted, of the lap at frames with a border seen from the coarser side, 12 a play (`lod-holes-cap64` and `lod-holes-cap20`, step 22). At 64 MB no piece of magenta is over 4 pixels in any of the 14 pictures, as in session 5's 34 with trees kept solid, where none was over 20. At 20 MB, three pictures have pieces of 5 to 20 pixels, and the one at tick 212 of the lap has a piece of 201 pixels: the side of a tree's leaves is open where a coarser block of land stands beside it. Step 21's play had it at the same tick, 197 pixels.
+- **The same frame at three caps,** with step 23: a picture at tick 212 of the lap, in the hole view with trees kept solid. With the default cap and at 64 MB the walk sees no border from the coarser side there and no piece is over 4 pixels. At 20 MB it sees two, none held back by the cap, 23 meshes are waiting, and the piece is there again, 193 pixels. So it comes with the cap of 20 MB, but not by a section the cap holds back. Whether a mesh the cap dropped and asked for again is the late one was not found out; it is in "Open" for the rest of the session.
+
+### The loop
+
+- **A cap of 64 MB, not more land.** It is half of the 128 MB a flight holds with the default cap, which is what "the cap halved" meant against what a flight holds. Its budget of 40 MB is under what the walk wanted at each of the three points where it was read: 50.5 MB where the route starts, 52.6 MB at the end of a flight and 58.6 MB at the end of the short pass. So the cap is at work in every stretch of the loop, as the short pass shows. More land would need another archived world and another route, and land kept from one play to the next comes with phase 3.
+- **The short pass,** 5 minutes, `20261216-133350-lod-loop64`, with step 22: the LOD held 56.2 MB in every one of its 35,996 measured frames and never went over the cap; the meshes came to 39.5 to 41.3 MB. In each 30 seconds 119 to 164 meshes were dropped and 114 to 160 asked for again, with no trend over the 5 minutes; none was refused. The median frame was 8.24 to 8.30 ms and p99 9.48 to 9.53 in each 30 seconds, one hitch of 16.6 ms in all. The pass took 1.15 to 1.33 ms on the GPU, the LOD 0.048 to 0.056 ms of the render thread.
+- **The loop of 30 minutes** is `bench/bench.sh run lod-loop64 -Polivine.debug.vramCap=64 -Polivine.bench.seconds=1800`: 20 seconds of warm-up and 30 minutes recorded, about 32 minutes with the game's start. `bench/timeline.py run/bench/results/<run>.csv` gives it minute by minute: the LOD's memory against the cap, the device's, drops, asks, refusals, frame time and hitches. It is flown after the review.
+
+### What the player sees
+
+Whole frames first, at the game's size of 2,560 by 1,600 and the Fancy preset, where the route starts after the lap, with steps 21 and 22: `lod-still-cap768-view.png`, `lod-still-cap64-view.png` and `lod-still-cap20-view.png`. Of 4,096,000 pixels, 88,340 differ between the default and 64 MB and 402,175 between the default and 20 MB. Two pictures of the same play two minutes apart differ in about 468,000, as the clouds move.
+
+- **At 64 MB** the view is the default's but for the cliff on the right, a few hundred blocks away, which is drawn in columns two blocks wide where the default draws it block by block.
+- **At 20 MB** the land right past the game's own terrain is drawn in columns 8 and 16 blocks wide: the cliff is a row of grey pillars and the snow's edge goes in steps.
+- Crops of the cliff and of the snow's edge at full size, labelled, and the three frames side by side are in `run/screenshots/phase-2/session-6/index.html`.
+
+### Read in the jar, Fabric API and the SDK
+
+- `Minecraft.disconnectFromWorld(Component)`, `ClientLevel.DEFAULT_QUIT_MESSAGE`, `Minecraft.createWorldOpenFlows()` with `WorldOpenFlows.openWorld(String, Runnable)`, and `TitleScreen`: in the 26.4-rc-1 jar, by `javap`. The pause screen leaves a world with the first two.
+- Fabric API's networking module, 6.4.7: `ConnectionMixin` calls `handleDisconnect` at the head of `Connection.channelInactive` and before `PacketListener.onDisconnect` in `Connection.handleDisconnection`, which fire `ClientPlayConnectionEvents.DISCONNECT` on the thread that runs them.
+- The macOS SDK's Metal headers: `MTLDevice.currentAllocatedSize`, `MTLResource.allocatedSize`, and that a command buffer from `commandBuffer` holds strong references to the resources it uses until it completes.
+
+### Decided by the session, assumed until you say otherwise
+
+1. **The loop flies a cap of 64 MB, not more land,** for the reasons under "The loop".
+2. **At the cap, the land given up is chosen by the rank above,** which STATUS.md left to the session: the farthest land first and the finer level first, so that what is drawn is what a shorter level distance would draw, shortened by the same share at every level. Ranking by distance alone would drop a far section of level 3, which covers much land for few bytes, before a nearer one of level 0, and the walk would then draw nothing finer there either.
+3. **Level 4 is built and kept,** though the default never draws it with a level distance of 512: it is what the cap falls back to. It is never dropped, so land far away is always drawn, at worst in columns of 16 blocks. At 20 MB it was drawn in 25,071 of a play's 26,392 frames. It costs 0.03 million quads, 0.5 MB, and 133 of a flight's 22,000 meshes.
+4. **The blocks are let go of only when no world is drawn.** Inside a world the blocks made stay, up to the cap: meshes go and come back in the same blocks. A player who flew far and came back holds the blocks of the farthest point until leaving the world. It is in STATUS.md under "Yours to say", with the other way.
+5. **The debug cap goes down to 20 MB,** two blocks, for the test under what a frame draws. The player's setting comes in phase 5.
+6. **Under the cap, finer land is drawn only under its own mark,** two steps under the mark for asking. Meshes held between that mark and the one for dropping are kept and not drawn: some memory for no picture, so that a mesh is not dropped and asked for again each time the camera goes back and forth over a mark.
+7. **Gaps were searched for with trees kept solid,** so that the gap the rule for trees opens beside a coarser section, which is not this session's, is not counted.
+
+### Not done
+
+- **The review of the session's code** by someone who did not write it, and **the loop of 30 minutes,** which is flown after it, with the code as the review leaves it.
+- **The workers still mesh land the cap drops at once.** When chunks load again, every level of their land is meshed again, and at a small cap most of those meshes are ranked past the mark and dropped as they arrive: 15,413 in a play at 20 MB, none at 64 MB. They cost the workers' time and nothing else. Not followed.
+- **A whole circle of land under the cap** was not measured: no play has that much land before phase 3. That 768 MB holds it by drawing its far land coarser is reasoned from the rule, and how much coarser is not known.
+- **The spyglass under a small cap** was not tried. Under pressure the cap's mark bounds the walk through it too.
+
+### Also seen
+
+- **Fabric's disconnect event comes on the network thread,** and Olivine has started over in it since phase 1. In a game without the debug checks that ran the renderer's reset on the network thread, beside the render thread. Step 18 closes it.
+- **One copy of a chunk took 6.49 ms on the main thread** inside the recorded frames of `20261216-130329-lod-cap20`, where session 5 never saw more than 0.17 ms there. It is the row about the longest copy of a chunk in STATUS.md; not followed.
+- **What the LOD takes of the render thread standing at a stop** is higher after two minutes standing than before them, at every cap and the default alike: 93 and 161 µs a frame with the default cap, 86 and 119 at 64 MB, 51 and 86 at 20 MB. Not followed.
+
+### Runs
+
+- The default cap: with step 20, `20261216-121236-lod-cap768`, `20261216-121628-lod-cap768` and `20261216-122020-lod-cap768`; with step 22, `20261216-132215-lod-cap768`, `20261216-132607-lod-cap768` and `20261216-132958-lod-cap768`; with step 23, `20261216-134703-lod-cap768`, `20261216-135055-lod-cap768` and `20261216-135447-lod-cap768`.
+- 64 MB: `20261216-122412-lod-cap64` with step 20, `20261216-123218-lod-cap64` with step 21 and `20261216-125937-lod-cap64` with step 22. 20 MB: `20261216-122804-lod-cap20`, `20261216-123610-lod-cap20` and `20261216-130329-lod-cap20`, the same.
+- Standing still: with step 21, `20261216-124040-lod-still-cap20`, `20261216-124424-lod-still-cap64` and `20261216-124807-lod-still-cap768`; with step 22, `20261216-130721-lod-still-cap20` and `20261216-131104-lod-still-cap64`.
+- The hole view in the lap: with step 21, `20261216-125151-lod-holes-cap20` and `20261216-125534-lod-holes-cap64`; with step 22, `20261216-131448-lod-holes-cap20` and `20261216-131831-lod-holes-cap64`. Tick 212 with step 23, each of which also leaves the world: `20261216-134107-lod-tick-cap768`, `20261216-134306-lod-tick-cap64` and `20261216-134505-lod-tick-cap20`.
+- Leaving a world, the Nether and a failed pass: with step 17, `20261216-115341-lod-leave`; with step 18 but not 19, `20261216-115902-lod-leave`, `20261216-120101-lod-nether` and `20261216-120256-lod-failpass`; with step 19, `20261216-120617-lod-leave`, `20261216-120816-lod-nether` and `20261216-121011-lod-failpass`.
+- The loop's short pass: `20261216-133350-lod-loop64`, with step 22.
+
+The logs and raw files are in `run/bench/results/`, and the pictures with a page that sets them side by side in `run/screenshots/phase-2/session-6/`, those taken before step 22 in its folder `step-21/`. Git ignores `run/`, so they exist only on the dev Mac. The figures are `bench/summarize.py`'s and the cap's lines in each run's log and header. Every flight was paced at 120 frames per second and clean at its first try.

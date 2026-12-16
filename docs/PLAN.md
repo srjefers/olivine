@@ -85,7 +85,7 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 
 **Phase 2, session 5 is done** (2026-12-12). Fourteen flights: the longer world measures as the world did, the default LOD costs 1.77 ms of GPU time for its pass and holds 120 frames per second, and the far plane, the rule for trees and the walk are each costed. In the frames a flight records no border is seen from the coarser side; in the lap before it, where land is new, 3 to 4% of the frames see one. Pictures of those frames, taken with a debug view that shows holes, have the gap that the rule for trees can open in 9 of 28, always beside a section held back while a mesh is late, and none in 34 with trees kept solid. Whether it is closed is yours to say. What it measured is in [results/phase-2.md](results/phase-2.md).
 
-**Phase 2's loop, noted before session 6** (2026-12-16). As its exit criterion is written, the loop does not put the cap to the test: half of 768 MB is 384 MB, and a flight holds 128 MB of meshes. It needs a cap under what the flight holds, or more land. Session 6 chooses, and says which and why.
+**Phase 2's loop, noted before session 6** (2026-12-16). As its exit criterion is written, the loop does not put the cap to the test: half of 768 MB is 384 MB, and a flight holds 128 MB of meshes. It needs a cap under what the flight holds, or more land. Session 6 chooses, and says which and why. It chose a cap of 64 MB, half of what the flight holds with the default cap, so that the cap is at work all along the route; its results say why.
 
 ## Fixes before phase 2
 
