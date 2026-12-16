@@ -808,6 +808,24 @@ public final class LodRenderer implements MainPass.Drawer {
 		return parent != null && parent.meshed && (parent.quarters >> ((node.z & 1) << 1 | node.x & 1) & 1) != 0;
 	}
 
+	/**
+	 * Whether a section under this one holds a mesh ranked where meshes are dropped that cannot go, because this
+	 * section has no mesh that covers it. In a burst of chunks the finer meshes are stored first and can take the
+	 * room that the coarser ones, meshed later, would need.
+	 */
+	private boolean holdsDropBack(Node node) {
+		if (node.children == null) {
+			return false;
+		}
+		for (Node child : node.children) {
+			if (child != null && child.range != null && !droppable(child)) {
+				// The four share a rank.
+				return this.rankSquared(child) >= this.dropFromSquared;
+			}
+		}
+		return false;
+	}
+
 	private void setWanted(Node node, boolean wanted) {
 		if (node.wanted != wanted) {
 			node.wanted = wanted;
@@ -866,11 +884,14 @@ public final class LodRenderer implements MainPass.Drawer {
 					}
 				}
 			}
-			if (node.wanted && node.askedQuads == 0 && rank < this.askUnderSquared
+			if (node.wanted && node.askedQuads == 0
 				&& (node.askedFrame == 0L || this.rankFrame - node.askedFrame >= RETRY_FRAMES)) {
 				int quads = Math.max(1, node.knownQuads);
 				long bytes = (long) quads * QuadList.BYTES;
-				if (bytes <= room) {
+				// It is also asked for, wherever it lies and without room, when its mesh is what lets the meshes under
+				// it be dropped: otherwise those could fill the budget for good, and nothing would be asked for again.
+				// Ranked where meshes are dropped, it is dropped as it arrives, and has then covered them.
+				if (rank < this.askUnderSquared && bytes <= room || this.holdsDropBack(node)) {
 					room -= bytes;
 					this.askedBytes += bytes;
 					node.askedQuads = quads;
