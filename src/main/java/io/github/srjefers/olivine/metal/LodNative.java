@@ -10,12 +10,17 @@ import java.nio.ByteBuffer;
  * pass; nothing here waits on the GPU.
  */
 public final class LodNative {
-	/** Bytes of the header at the start of the frame buffer: a 4 x 4 matrix, the clip radius squared, the depth scale, two unused floats. */
+	/**
+	 * Bytes of the header at the start of the frame buffer: a 4 x 4 matrix, the clip radius squared, the depth scale,
+	 * the debug switch that tints each level (1 or 0), and the radius at which the LOD ends, squared.
+	 */
 	public static final int HEADER_BYTES = 80;
 	/** Bytes of one draw record: block, first quad, quad count, flags, then the section's origin from the camera as three floats and one unused. */
 	public static final int DRAW_BYTES = 32;
-	/** Draw flag: the section reaches inside the clip radius, so its pixels are tested against it. */
+	/** Draw flag: the section crosses the clip radius or the end of the LOD, so its pixels are tested against both. */
 	public static final int DRAW_CLIPPED = 1;
+	/** The section's level sits in the flags from this bit up, four bits. Its columns are 2 to that power blocks wide. */
+	public static final int DRAW_LEVEL_SHIFT = 4;
 
 	private LodNative() { }
 
@@ -29,8 +34,20 @@ public final class LodNative {
 	/** The context's last error, or null. */
 	public static native String error(long context);
 
-	/** Adds a block of quad memory. Returns its index, or -1. One caller at a time. */
-	public static native int newBlock(long context, int bytes);
+	/** Makes the block of quad memory at an index. Returns its size in bytes, or -1. One caller at a time. */
+	public static native long newBlock(long context, int index, int bytes);
+
+	/**
+	 * Lets go of the first {@code count} blocks and returns the bytes they held. Only once no mesh is
+	 * left in them; a pass still on the GPU keeps what it reads alive by itself.
+	 */
+	public static native long releaseBlocks(long context, int count);
+
+	/** Lets go of the draw tables no pass is using and returns their bytes. Render thread only. */
+	public static native long releaseTables(long context);
+
+	/** Bytes of the Metal buffers the LOD holds: the blocks, the index buffer and the draw tables. */
+	public static native long bytesHeld(long context);
 
 	/** The memory of a block, to write quads into. */
 	public static native ByteBuffer blockMemory(long context, int index);
@@ -68,4 +85,14 @@ public final class LodNative {
 
 	/** Fills {@code out} with passes committed, completed and failed. */
 	public static native void passCounts(long context, long[] out);
+
+	/**
+	 * Debug, for the benchmark: compiles a fixed piece of GPU arithmetic and runs it after every pass from now on,
+	 * with {@code iterations} rounds per thread. Off the render thread, before the first pass.
+	 * Returns whether it is on.
+	 */
+	public static native boolean startGpuLoad(long context, int iterations);
+
+	/** Debug: fills {@code out} with the GPU time of the last load finished and how many passes began before the load ahead of them ended; -1 without a load. */
+	public static native void loadStats(long context, long[] out);
 }

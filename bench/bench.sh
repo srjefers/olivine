@@ -5,7 +5,8 @@
 #   bench/bench.sh generate [-P...]        create the test world and archive it
 #   bench/bench.sh extend [-P...]          generate around viewpoints added later
 #   bench/bench.sh shots <variant> [-P...] screenshots at the fixed viewpoints
-#   bench/bench.sh scene <name> <variant>  screenshots of a scene: platforms or end
+#   bench/bench.sh scene <name> <variant>  screenshots of a scene: platforms, end, levels, zoom,
+#                                          far, nether, strip, stripzoom, leave or still
 #   bench/bench.sh run <variant> [-P...]   one measured flight, one CSV
 #
 # A variant is baseline (nothing of Olivine's runs), lod (the LOD is on), or one
@@ -20,7 +21,8 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 WORLD=olivine-bench
 SAVE=$ROOT/run/saves/$WORLD
-ARCHIVE=$ROOT/run/bench/world
+# OLIVINE_BENCH_ARCHIVE names another archived world, to fly in the world as it was before it was extended.
+ARCHIVE=${OLIVINE_BENCH_ARCHIVE:-$ROOT/run/bench/world}
 RESULTS=$ROOT/run/bench/results
 
 # The benchmark runs on Java 25, the version the game requires. macOS's
@@ -61,7 +63,7 @@ game() {
 }
 
 mode=$1
-[ -n "$mode" ] || { sed -n '2,15p' "$0"; exit 1; }
+[ -n "$mode" ] || { sed -n '2,16p' "$0"; exit 1; }
 shift
 mkdir -p "$RESULTS"
 stamp=$(date +%Y%m%d-%H%M%S)

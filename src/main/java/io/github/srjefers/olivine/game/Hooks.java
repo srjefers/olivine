@@ -46,7 +46,7 @@ import org.spongepowered.asm.service.MixinService;
 public final class Hooks implements IMixinConfigPlugin {
 	/** Applied in every run. */
 	private static final List<String> MIXINS = List.of(
-		"FrontendGpuDeviceAccessor", "LevelRendererMixin", "MinecraftMixin", "ScreenshotMixin");
+		"CameraMixin", "FrontendGpuDeviceAccessor", "LevelRendererMixin", "MinecraftMixin", "ScreenshotMixin");
 	/** Applied only where the benchmark records frames: they time the game's blocking calls. */
 	private static final List<String> TIMING_MIXINS = List.of("MinecraftTimingMixin", "VulkanCommandEncoderMixin");
 

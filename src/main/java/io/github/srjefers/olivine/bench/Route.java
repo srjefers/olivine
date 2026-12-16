@@ -15,8 +15,11 @@ public final class Route {
 	public static final int TICKS_PER_SECOND = 20;
 	/** 20 s that are flown but not measured. */
 	public static final int WARMUP_TICKS = 20 * TICKS_PER_SECOND;
-	/** 120 s that are measured. */
-	public static final int MEASURED_TICKS = 120 * TICKS_PER_SECOND;
+	/**
+	 * 120 s that are measured, or as many seconds as {@code -Dolivine.bench.seconds} says: the route is flown
+	 * round and round for as long, as in the loop of 30 minutes.
+	 */
+	public static final int MEASURED_TICKS = Math.max(1, Integer.getInteger("olivine.bench.seconds", 120)) * TICKS_PER_SECOND;
 	public static final int TOTAL_TICKS = WARMUP_TICKS + MEASURED_TICKS;
 
 	/** One full circle takes 144 s, so a run covers 350 degrees of it. */
