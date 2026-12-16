@@ -14,7 +14,7 @@ import java.util.Map;
  * run is over, so recording does not disturb the frames it measures.
  */
 final class FrameLog {
-	static final String[] LOD_COLUMNS = {"lod_bytes", "lod_mesh_bytes", "lod_dropped", "lod_asked", "lod_refused"};
+	static final String[] LOD_COLUMNS = {"lod_bytes", "lod_mesh_bytes", "lod_dropped", "lod_asked", "lod_refused", "load_gpu_ns", "load_overlaps"};
 
 	private final int capacity;
 	private final long[] timeNs;

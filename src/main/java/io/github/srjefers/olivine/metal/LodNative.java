@@ -85,4 +85,14 @@ public final class LodNative {
 
 	/** Fills {@code out} with passes committed, completed and failed. */
 	public static native void passCounts(long context, long[] out);
+
+	/**
+	 * Debug, for the benchmark: compiles a fixed piece of GPU arithmetic and runs it after every pass from now on,
+	 * with {@code iterations} rounds per thread. Off the render thread, before the first pass.
+	 * Returns whether it is on.
+	 */
+	public static native boolean startGpuLoad(long context, int iterations);
+
+	/** Debug: fills {@code out} with the GPU time of the last load finished and how many passes began before the load ahead of them ended; -1 without a load. */
+	public static native void loadStats(long context, long[] out);
 }

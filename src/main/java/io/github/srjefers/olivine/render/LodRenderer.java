@@ -250,6 +250,12 @@ public final class LodRenderer implements MainPass.Drawer {
 	 * whatever its distance, to look at one level alone.
 	 */
 	private static final int FORCE_LEVEL = Integer.getInteger("olivine.debug.forceLevel", -1);
+	/**
+	 * Debug, for the benchmark: with {@code -Dolivine.debug.gpuLoad=n} a fixed piece of GPU arithmetic, n rounds per
+	 * thread, runs after every pass and once the pass has finished. Its own GPU time tells how fast the GPU runs, and
+	 * a large one keeps the GPU busy while the display still paces the game. Off by default.
+	 */
+	private static final int GPU_LOAD = Integer.getInteger("olivine.debug.gpuLoad", 0);
 	/** Debug: with {@code -Dolivine.debug.walkAll=true} the walk goes into sections that are out of view too, to see what leaving them saves. */
 	private static final boolean WALK_ALL = Boolean.getBoolean("olivine.debug.walkAll");
 	/** A section's runs join into this many draw records at most. */
@@ -733,7 +739,17 @@ public final class LodRenderer implements MainPass.Drawer {
 		out[2] = this.dropped;
 		out[3] = this.askedAgain;
 		out[4] = a == null ? 0L : a.refused();
+		out[5] = -1L;
+		out[6] = -1L;
+		long ctx = this.context;
+		if (GPU_LOAD > 0 && ctx != 0L) {
+			LodNative.loadStats(ctx, this.loadStats);
+			out[5] = this.loadStats[0];
+			out[6] = this.loadStats[1];
+		}
 	}
+
+	private final long[] loadStats = new long[2];
 
 	/** For the debug log: the cap, and what the last ranking found. Render thread. */
 	public String capNow() {
@@ -1497,6 +1513,10 @@ public final class LodRenderer implements MainPass.Drawer {
 			if (error != null) {
 				this.fail("the Metal pipelines were not built: " + error);
 				return;
+			}
+			if (GPU_LOAD > 0) {
+				Olivine.LOG.info("GPU load after each pass, {} rounds a thread: {}", GPU_LOAD,
+					LodNative.startGpuLoad(created, GPU_LOAD) ? "on" : "not made");
 			}
 			this.arena = new QuadArena(created);
 			this.context = created;

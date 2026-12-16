@@ -171,6 +171,9 @@ struct TableSlot {
     std::atomic<bool> busy{false};
 };
 
+// Debug: how many loads and passes are remembered to tell whether they overlapped.
+const int32_t kLoadRing = 16;
+
 struct LodContext {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
@@ -216,6 +219,24 @@ struct LodContext {
     std::string failure;
     // Debug: the next pass is counted as failed, whatever the GPU did with it.
     std::atomic<bool> failNext{false};
+
+    // Debug, for the benchmark (olivine.debug.gpuLoad): a fixed piece of GPU
+    // arithmetic in a command buffer of its own after each pass, which starts
+    // only once the pass has finished. Its own GPU time tells how fast the GPU
+    // runs; a large one keeps the GPU busy. Nil and unused unless switched on.
+    id<MTLComputePipelineState> load;
+    id<MTLBuffer> loadOut;
+    id<MTLEvent> passDone;
+    uint32_t loadIterations = 0;
+    std::atomic<int64_t> lastLoadNs{-1};
+    std::atomic<int64_t> loadOverlaps{0};
+    // When each of the last few loads ended and passes began, by serial number,
+    // to count a pass that began on the GPU before the load ahead of it ended.
+    std::atomic<int64_t> loadEndSerial[kLoadRing];
+    std::atomic<int64_t> loadEndNs[kLoadRing];
+    std::atomic<int64_t> passStartSerial[kLoadRing];
+    std::atomic<int64_t> passStartNs[kLoadRing];
+    std::atomic<int64_t> pairChecked[kLoadRing];
 };
 
 LodContext* contextOf(jlong handle) {
@@ -244,6 +265,68 @@ id<MTLRenderPipelineState> makePipeline(LodContext* context, id<MTLLibrary> libr
         setError(context, [NSString stringWithFormat:@"pipeline %@ failed", label], error);
     }
     return pipeline;
+}
+
+// Debug: the load's kernel. Each thread runs four chains of multiply-adds, as many as asked.
+NSString* const kLoadSource = @R"(
+#include <metal_stdlib>
+using namespace metal;
+kernel void gpu_load(device float* out [[buffer(0)]], constant uint& iterations [[buffer(1)]],
+                     uint id [[thread_position_in_grid]]) {
+    float a = float(id & 255u) * 0.001f;
+    float b = a + 0.5f;
+    float c = a + 0.25f;
+    float d = a + 0.75f;
+    for (uint i = 0; i < iterations; i++) {
+        a = fma(a, 0.9999f, 0.0001f);
+        b = fma(b, 0.9999f, 0.0001f);
+        c = fma(c, 0.9999f, 0.0001f);
+        d = fma(d, 0.9999f, 0.0001f);
+    }
+    out[id] = a + b + c + d;
+}
+)";
+
+// Debug: the load's grid, in threads.
+const NSUInteger kLoadThreads = 65536;
+
+// Debug: counts pair p, the load after pass p - 1 and pass p, once both are known.
+void checkLoadPair(LodContext* context, int64_t p) {
+    const int32_t loadSlot = static_cast<int32_t>((p - 1) % kLoadRing);
+    const int32_t passSlot = static_cast<int32_t>(p % kLoadRing);
+    if (context->loadEndSerial[loadSlot].load() != p - 1 || context->passStartSerial[passSlot].load() != p) {
+        return;
+    }
+    int64_t checked = context->pairChecked[passSlot].load();
+    if (checked == p || !context->pairChecked[passSlot].compare_exchange_strong(checked, p)) {
+        return;
+    }
+    if (context->passStartNs[passSlot].load() < context->loadEndNs[loadSlot].load()) {
+        context->loadOverlaps.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+// Debug: commits the load after the pass with this serial number. It waits on the GPU for the pass, not on the CPU.
+void commitLoad(LodContext* context, int64_t serial) {
+    id<MTLCommandBuffer> buffer = [context->queue commandBuffer];
+    buffer.label = @"Olivine GPU load (debug)";
+    [buffer encodeWaitForEvent:context->passDone value:static_cast<uint64_t>(serial)];
+    id<MTLComputeCommandEncoder> compute = [buffer computeCommandEncoder];
+    [compute setComputePipelineState:context->load];
+    [compute setBuffer:context->loadOut offset:0 atIndex:0];
+    const uint32_t iterations = context->loadIterations;
+    [compute setBytes:&iterations length:sizeof(iterations) atIndex:1];
+    [compute dispatchThreads:MTLSizeMake(kLoadThreads, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    [compute endEncoding];
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+        const int64_t end = static_cast<int64_t>(finished.GPUEndTime * 1e9);
+        context->lastLoadNs.store(static_cast<int64_t>((finished.GPUEndTime - finished.GPUStartTime) * 1e9));
+        const int32_t slot = static_cast<int32_t>(serial % kLoadRing);
+        context->loadEndNs[slot].store(end);
+        context->loadEndSerial[slot].store(serial);
+        checkLoadPair(context, serial + 1);
+    }];
+    [buffer commit];
 }
 
 }  // namespace
@@ -555,6 +638,10 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
         [encoder endEncoding];
 
         const int64_t serial = context->committed.fetch_add(1) + 1;
+        const bool loadOn = context->load != nil;
+        if (loadOn) {
+            [commandBuffer encodeSignalEvent:context->passDone value:static_cast<uint64_t>(serial)];
+        }
         const bool countAsFailed = context->failNext.exchange(false);
         [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> finished) {
             if (finished.status == MTLCommandBufferStatusError || countAsFailed) {
@@ -571,6 +658,12 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
             }
             context->completed.fetch_add(1, std::memory_order_relaxed);
             const int64_t gpuNs = static_cast<int64_t>((finished.GPUEndTime - finished.GPUStartTime) * 1e9);
+            if (loadOn) {
+                const int32_t ring = static_cast<int32_t>(serial % kLoadRing);
+                context->passStartNs[ring].store(static_cast<int64_t>(finished.GPUStartTime * 1e9));
+                context->passStartSerial[ring].store(serial);
+                checkLoadPair(context, serial);
+            }
             if (frameIndex >= 0 && frameIndex < context->gpuCapacity) {
                 context->gpuNs[frameIndex].store(gpuNs, std::memory_order_relaxed);
             }
@@ -591,6 +684,9 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
             }
         }];
         [commandBuffer commit];
+        if (loadOn) {
+            commitLoad(context, serial);
+        }
         return static_cast<jlong>(serial);
     }
 }
@@ -663,6 +759,50 @@ JNIEXPORT void JNICALL Java_io_github_srjefers_olivine_metal_LodNative_passCount
         context->failed.load(std::memory_order_relaxed),
     };
     env->SetLongArrayRegion(out, 0, 3, values);
+}
+
+// Debug: compiles the load and switches it on, with this many iterations per
+// thread. Slow; off the render thread, before the first pass. Returns whether it is on.
+JNIEXPORT jboolean JNICALL Java_io_github_srjefers_olivine_metal_LodNative_startGpuLoad(JNIEnv*, jclass, jlong handle, jint iterations) {
+    @autoreleasepool {
+        LodContext* context = contextOf(handle);
+        if (context == nullptr || iterations <= 0) {
+            return JNI_FALSE;
+        }
+        NSError* error = nil;
+        id<MTLLibrary> library = [context->device newLibraryWithSource:kLoadSource options:nil error:&error];
+        id<MTLFunction> function = library != nil ? [library newFunctionWithName:@"gpu_load"] : nil;
+        id<MTLComputePipelineState> pipeline = function != nil
+            ? [context->device newComputePipelineStateWithFunction:function error:&error] : nil;
+        id<MTLBuffer> out = [context->device newBufferWithLength:kLoadThreads * sizeof(float) options:MTLResourceStorageModePrivate];
+        id<MTLEvent> event = [context->device newEvent];
+        if (pipeline == nil || out == nil || event == nil) {
+            return JNI_FALSE;
+        }
+        for (int32_t i = 0; i < kLoadRing; i++) {
+            context->loadEndSerial[i].store(-1);
+            context->passStartSerial[i].store(-1);
+            context->pairChecked[i].store(-1);
+        }
+        context->loadOut = out;
+        context->passDone = event;
+        context->loadIterations = static_cast<uint32_t>(iterations);
+        context->load = pipeline;
+        return JNI_TRUE;
+    }
+}
+
+// Debug: the GPU time of the last load finished, or -1, and how many passes began before the load ahead of them ended.
+JNIEXPORT void JNICALL Java_io_github_srjefers_olivine_metal_LodNative_loadStats(JNIEnv* env, jclass, jlong handle, jlongArray out) {
+    LodContext* context = contextOf(handle);
+    if (context == nullptr || env->GetArrayLength(out) < 2) {
+        return;
+    }
+    const jlong values[2] = {
+        context->load != nil ? context->lastLoadNs.load(std::memory_order_relaxed) : -1,
+        context->load != nil ? context->loadOverlaps.load(std::memory_order_relaxed) : -1,
+    };
+    env->SetLongArrayRegion(out, 0, 2, values);
 }
 
 }  // extern "C"
