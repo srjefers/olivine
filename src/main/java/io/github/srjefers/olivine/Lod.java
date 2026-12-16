@@ -100,6 +100,7 @@ public final class Lod {
 	/** The level the LOD is being built for; null while there is none or the LOD is inactive in it. Main thread only. */
 	private static ClientLevel level;
 	private static volatile String inactiveReason = "";
+	private static volatile boolean offThreadEventSeen;
 	private static long lastLogNs;
 
 	private Lod() { }
@@ -152,8 +153,8 @@ public final class Lod {
 				FrameHooks.addCaptureNs(System.nanoTime() - start);
 			}
 		});
-		ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((mc, newLevel) -> enter(newLevel));
-		ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> enter(null));
+		ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((mc, newLevel) -> enterFromEvent(newLevel));
+		ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> enterFromEvent(null));
 		FrameHooks.setFrameTask(Lod::frame);
 		workers.start();
 	}
@@ -167,7 +168,23 @@ public final class Lod {
 		return level != null && renderer.failure() == null && Minecraft.getInstance().options.improvedFog().get();
 	}
 
-	/** Starts over for another world or dimension, or for none. Main thread. */
+	/**
+	 * A change of world from one of the game's events. Fabric reports a lost connection from the network thread
+	 * as well, as soon as the channel closes, and the LOD must only start over on the render thread, which the
+	 * renderer and the capture belong to. From any other thread nothing is done here: the frame sees the level
+	 * go and starts over itself.
+	 */
+	private static void enterFromEvent(ClientLevel newLevel) {
+		if (ThreadRules.isRenderThread()) {
+			enter(newLevel);
+		} else if (!offThreadEventSeen) {
+			offThreadEventSeen = true;
+			Olivine.LOG.info("A change of world was reported on the thread {}; the LOD starts over when the frame sees it",
+				Thread.currentThread().getName());
+		}
+	}
+
+	/** Starts over for another world or dimension, or for none. Render thread. */
 	private static void enter(ClientLevel newLevel) {
 		long next = generation.incrementAndGet();
 		capture.reset(next);
