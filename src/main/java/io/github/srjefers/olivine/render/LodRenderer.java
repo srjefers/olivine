@@ -746,8 +746,10 @@ public final class LodRenderer implements MainPass.Drawer {
 			+ " KB, LOD held " + (this.bytesHeld() >> 10)
 			+ " KB (peak " + (this.peakBytesHeld >> 10) + " KB) in " + (a == null ? 0 : a.blockCount()) + " blocks, meshes " + (a == null ? 0L : a.quadsInUse() * QuadList.BYTES >> 10)
 			+ " KB; ranked " + (this.rankedBytes >> 10) + " KB, under rank 1 " + (this.nearBytes >> 10) + " KB, kept " + (this.keptBytes >> 10)
-			+ " KB; level 0 alone near the camera needs " + (this.keptFirstBytes >> 10) + " KB, "
-			+ (this.floorDrawn ? "kept first and drawn" : this.floorHolds ? "kept first, drawn once its meshes are there" : "more than fits")
+			+ " KB; level 0 alone near the camera "
+			+ (this.rankings == 0 ? "not ranked" : "needs " + (this.keptFirstBytes >> 10) + " KB") + ", "
+			+ (this.floorDrawn ? "kept first and drawn" : this.floorHolds ? "kept first, drawn once its meshes are there"
+				: Float.isInfinite(this.dropFromSquared) ? "drawn, as everything fits" : "more than fits")
 			+ "; level 0 kept out to " + (Float.isInfinite(keptOut) ? "everywhere" : Math.round(keptOut) + " blocks")
 			+ " and drawn out to " + (Float.isInfinite(drawnOut) ? LEVEL_DISTANCE + " blocks" : Math.round(Math.min(drawnOut, LEVEL_DISTANCE)) + " blocks")
 			+ "; dropped " + this.dropped + " (" + this.droppedOnArrival + " as they came), asked again " + this.askedAgain
