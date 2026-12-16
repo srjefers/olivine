@@ -211,8 +211,10 @@ public final class Lod {
 		long next = generation.incrementAndGet();
 		Long2ObjectOpenHashMap<ChunkColumns> old = store.clear(next);
 		long waited = io.stopAndWait(DiskIo.dumping() ? old : null, QUIT_WAIT_MS);
-		// The game's log may be shut already; standard output is not.
-		System.out.println("Olivine: quitting waited " + waited / 1_000_000L + " ms for the files; " + io.summary());
+		// The game's log is shut by now, and System.out goes to it; the process's own output does not.
+		@SuppressWarnings("resource")
+		java.io.PrintStream out = new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true);
+		out.println("Olivine: quitting waited " + waited / 1_000_000L + " ms for the files; " + io.summary());
 	}
 
 	/**

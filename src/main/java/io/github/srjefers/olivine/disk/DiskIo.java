@@ -168,10 +168,16 @@ public final class DiskIo {
 		this.thread = new Thread(this::run, "Olivine I/O");
 		this.thread.setDaemon(true);
 		this.thread.setPriority(Thread.NORM_PRIORITY - 2);
+		// Debug: the n-th section written waits this long between its block and its entry, so that the game can be killed there.
 		int pause = Integer.getInteger("olivine.debug.writePauseMs", 0);
+		int pauseAt = Integer.getInteger("olivine.debug.writePauseAt", 1);
 		if (pause > 0) {
+			AtomicInteger writes = new AtomicInteger();
 			RegionFile.betweenBlockAndEntry = () -> {
-				Olivine.LOG.info("Olivine: pausing {} ms between a section's block and its entry", pause);
+				if (writes.incrementAndGet() != pauseAt) {
+					return;
+				}
+				Olivine.LOG.info("Olivine: pausing {} ms between a section's block and its entry, at write {}", pause, pauseAt);
 				try {
 					Thread.sleep(pause);
 				} catch (InterruptedException e) {
