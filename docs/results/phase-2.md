@@ -1128,7 +1128,7 @@ The phase's other criteria are judged in the table above. The phase is ready for
 - **The clock of the earlier flights** is not known, since nothing read it then, so the p99 of each of them cannot be explained one by one.
 - **A base M1,** or any Mac other than this one, was not measured. Everything said of it is worked out with the assumed factor.
 - **The loop at half the default cap,** 384 MB, was not flown, as in session 6b: a flight holds 128 MB, so the cap would never act.
-- **The reader of the clock** is not in the repository. It lives in the session's scratch folder, with the programs that counted the late frames and read the scenes' logs.
+- **The reader of the clock** is not in the repository. Its source is kept on the dev Mac in `run/bench/tools/`, which Git ignores. The programs that counted the late frames and read the scenes' logs are not kept.
 
 ### Also seen
 
@@ -1145,4 +1145,4 @@ The phase's other criteria are judged in the table above. The phase is ready for
 - The finals: the LOD's `20261217-000243-lod-s7final`, `20261217-001027-lod-s7final` and `20261217-001811-lod-s7final`; the baseline's `20261216-235851-baseline`, `20261217-000635-baseline` and `20261217-001418-baseline`.
 - The checks of the debug build: `20261217-002204-lod-s7debug` and the trial `20261217-002317-lod-s7trial`.
 
-The logs and raw files are in `run/bench/results/`, which Git ignores. The clock reader's files are in the session's scratch folder and are not kept.
+The logs and raw files are in `run/bench/results/`, which Git ignores. The clock reader's readings were in the session's scratch folder and are not kept.
