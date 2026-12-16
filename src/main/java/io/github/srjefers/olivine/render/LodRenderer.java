@@ -255,6 +255,12 @@ public final class LodRenderer implements MainPass.Drawer {
 	private static final int RANK_BUCKETS = (RANK_HIGHEST_EXPONENT - RANK_LOWEST_EXPONENT) * RANK_STEPS;
 	/** A missing mesh is asked for once its rank is this many steps under the rank at which meshes are dropped. */
 	private static final int ASK_GAP = 3;
+	/**
+	 * Finer land is drawn only where it is ranked this many steps under the rank at which missing meshes are asked
+	 * for, so that a mesh asked for has come before the walk needs it, as long as the camera does not move by more
+	 * than that in the time a ranking and a mesh take.
+	 */
+	private static final int DRAW_GAP = 2;
 	/** After a mesh was refused, it is asked for again no sooner than this many frames later. */
 	private static final int RETRY_FRAMES = 120;
 	/** A mesh asked for that has not come in this many frames is taken to be lost, and can be asked for again. */
@@ -302,6 +308,12 @@ public final class LodRenderer implements MainPass.Drawer {
 	private float dropFromSquared = Float.POSITIVE_INFINITY;
 	/** Missing meshes ranked under this, squared, are asked for again. */
 	private float askUnderSquared = Float.POSITIVE_INFINITY;
+	/**
+	 * The walk draws sections ranked under this, squared, and no others below the top level. Held meshes ranked
+	 * between this and the rank at which meshes are dropped are kept but not drawn: what is drawn then ends at one
+	 * distance for each level, and a section is never drawn whole in front of finer land behind it.
+	 */
+	private float drawUnderSquared = Float.POSITIVE_INFINITY;
 	/** Bytes of the meshes asked for that have not come yet. */
 	private long askedBytes;
 	// What the last full ranking found: all the meshes held or wanted, those ranked under 1, and those under the mark.
@@ -321,6 +333,8 @@ public final class LodRenderer implements MainPass.Drawer {
 	private long frameNumber;
 	/** A section of each level is split into its four when it is nearer than this, squared. */
 	private final float[] splitSquared = new float[ChunkColumns.LEVELS];
+	/** The same, from the cap: under the rank to which the walk draws, for the four under a section of each level. */
+	private final float[] capSplitSquared = new float[ChunkColumns.LEVELS];
 	/** How many times larger the frame in hand shows far land than the reference view does; 1 at the least. */
 	private float zoom = 1.0F;
 	// The camera and the limits of the frame in hand.
@@ -448,6 +462,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		Arrays.fill(this.bytesByRank, 0L);
 		this.dropFromSquared = Float.POSITIVE_INFINITY;
 		this.askUnderSquared = Float.POSITIVE_INFINITY;
+		this.drawUnderSquared = Float.POSITIVE_INFINITY;
 		this.askedBytes = 0L;
 		this.quadsHeld = 0L;
 		this.sectionsHeld = 0;
@@ -663,12 +678,14 @@ public final class LodRenderer implements MainPass.Drawer {
 	public String capNow() {
 		QuadArena a = this.arena;
 		float keptOut = (float) Math.sqrt(this.dropFromSquared) * LEVEL_DISTANCE;
+		float drawnOut = (float) Math.sqrt(this.drawUnderSquared) * LEVEL_DISTANCE;
 		long device = this.export == null ? -1L : MetalNative.deviceAllocatedBytes(this.export.mtlDevice);
 		return "cap " + (QuadArena.CAP_BYTES >> 20) + " MB, budget " + (QuadArena.MESH_BUDGET >> 20) + " MB, device " + (device >> 10)
 			+ " KB, LOD held " + (this.bytesHeld() >> 10)
 			+ " KB (peak " + (this.peakBytesHeld >> 10) + " KB) in " + (a == null ? 0 : a.blockCount()) + " blocks, meshes " + (a == null ? 0L : a.quadsInUse() * QuadList.BYTES >> 10)
 			+ " KB; ranked " + (this.rankedBytes >> 10) + " KB, under rank 1 " + (this.nearBytes >> 10) + " KB, kept " + (this.keptBytes >> 10)
 			+ " KB; level 0 kept out to " + (Float.isInfinite(keptOut) ? "everywhere" : Math.round(keptOut) + " blocks")
+			+ " and drawn out to " + (Float.isInfinite(drawnOut) ? LEVEL_DISTANCE + " blocks" : Math.round(Math.min(drawnOut, LEVEL_DISTANCE)) + " blocks")
 			+ "; dropped " + this.dropped + " (" + this.droppedOnArrival + " as they came), asked again " + this.askedAgain
 			+ ", refused " + (a == null ? 0L : a.refused()) + " (" + this.refusedSeen + " seen), held back by the cap " + this.heldBackByCap
 			+ " now and " + this.playHeldBackByCap + " in " + this.playFramesHeldBackByCap + " frames of the play, rankings " + this.rankings
@@ -871,6 +888,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.keptBytes = sum;
 		this.dropFromSquared = fits == RANK_BUCKETS ? Float.POSITIVE_INFINITY : rankFloor(fits);
 		this.askUnderSquared = fits == RANK_BUCKETS ? Float.POSITIVE_INFINITY : rankFloor(Math.max(0, fits - ASK_GAP));
+		this.drawUnderSquared = fits == RANK_BUCKETS ? Float.POSITIVE_INFINITY : rankFloor(Math.max(0, fits - ASK_GAP - DRAW_GAP));
 		Arrays.fill(this.bytesByRank, 0L);
 		this.sweepAt = 0;
 		this.rankings++;
@@ -977,7 +995,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		}
 		node.inRange = true;
 		if (node.level > 0) {
-			boolean near = nearSquared < this.splitSquared[node.level];
+			boolean near = nearSquared < this.splitSquared[node.level] && nearSquared < this.capSplitSquared[node.level];
 			int missing = near ? missingBelow(node) : 0;
 			boolean present = hasMesh(node);
 			if (present && missing != 0) {
@@ -1092,6 +1110,8 @@ public final class LodRenderer implements MainPass.Drawer {
 				split = level > FORCE_LEVEL ? Float.POSITIVE_INFINITY : loaded;
 			}
 			this.splitSquared[level] = split * split;
+			float reachBelow = (float) LEVEL_DISTANCE * (1 << (level - 1));
+			this.capSplitSquared[level] = this.drawUnderSquared * reachBelow * reachBelow;
 		}
 		float originY = (float) (this.lowestBlock - cameraY);
 		for (int i = 0, n = this.roots.size(); i < n; i++) {
