@@ -354,42 +354,52 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_newBlock
 // side calls it only when no mesh is left in them, so neither the render thread
 // nor a worker uses them any more. A pass still on the GPU keeps what it reads
 // alive by itself: its command buffer holds strong references to its buffers.
+//
+// Every function here that touches a Metal object does it inside an
+// autorelease pool. The game's threads and the workers have none of their own,
+// and Metal can leave a buffer in the thread's pool when it is used; without a
+// pool of ours that buffer would live until the thread ends, which for a worker
+// is when the game closes.
 JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_releaseBlocks(JNIEnv*, jclass, jlong handle, jint count) {
-    LodContext* context = contextOf(handle);
-    if (context == nullptr) {
-        return 0;
-    }
-    int64_t released = 0;
-    for (int32_t i = 0; i < count && i < kMaxBlocks; i++) {
-        if (context->blocks[i] != nil) {
-            released += static_cast<int64_t>(context->blocks[i].allocatedSize);
-            context->blocks[i] = nil;
+    @autoreleasepool {
+        LodContext* context = contextOf(handle);
+        if (context == nullptr) {
+            return 0;
         }
+        int64_t released = 0;
+        for (int32_t i = 0; i < count && i < kMaxBlocks; i++) {
+            if (context->blocks[i] != nil) {
+                released += static_cast<int64_t>(context->blocks[i].allocatedSize);
+                context->blocks[i] = nil;
+            }
+        }
+        context->blockCount.store(0);
+        context->bytesHeld.fetch_sub(released);
+        return static_cast<jlong>(released);
     }
-    context->blockCount.store(0);
-    context->bytesHeld.fetch_sub(released);
-    return static_cast<jlong>(released);
 }
 
 // Lets go of the draw tables that no pass is using. Render thread only, like
 // drawPass, the only other code that touches a table. Returns the bytes released.
 JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_releaseTables(JNIEnv*, jclass, jlong handle) {
-    LodContext* context = contextOf(handle);
-    if (context == nullptr) {
-        return 0;
-    }
-    int64_t released = 0;
-    for (int i = 0; i < kTableSlots; i++) {
-        TableSlot& slot = context->tables[i];
-        bool expected = false;
-        if (slot.buffer != nil && slot.busy.compare_exchange_strong(expected, true)) {
-            released += static_cast<int64_t>(slot.buffer.allocatedSize);
-            slot.buffer = nil;
-            slot.busy.store(false);
+    @autoreleasepool {
+        LodContext* context = contextOf(handle);
+        if (context == nullptr) {
+            return 0;
         }
+        int64_t released = 0;
+        for (int i = 0; i < kTableSlots; i++) {
+            TableSlot& slot = context->tables[i];
+            bool expected = false;
+            if (slot.buffer != nil && slot.busy.compare_exchange_strong(expected, true)) {
+                released += static_cast<int64_t>(slot.buffer.allocatedSize);
+                slot.buffer = nil;
+                slot.busy.store(false);
+            }
+        }
+        context->bytesHeld.fetch_sub(released);
+        return static_cast<jlong>(released);
     }
-    context->bytesHeld.fetch_sub(released);
-    return static_cast<jlong>(released);
 }
 
 // Bytes of the Metal buffers the LOD holds: blocks, index buffer and draw tables.
@@ -400,12 +410,14 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_bytesHel
 
 // The memory of a block, for the workers to write quads into.
 JNIEXPORT jobject JNICALL Java_io_github_srjefers_olivine_metal_LodNative_blockMemory(JNIEnv* env, jclass, jlong handle, jint index) {
-    LodContext* context = contextOf(handle);
-    if (context == nullptr || index < 0 || index >= kMaxBlocks || context->blocks[index] == nil) {
-        return nullptr;
+    @autoreleasepool {
+        LodContext* context = contextOf(handle);
+        if (context == nullptr || index < 0 || index >= kMaxBlocks || context->blocks[index] == nil) {
+            return nullptr;
+        }
+        id<MTLBuffer> buffer = context->blocks[index];
+        return env->NewDirectByteBuffer(buffer.contents, static_cast<jlong>(buffer.length));
     }
-    id<MTLBuffer> buffer = context->blocks[index];
-    return env->NewDirectByteBuffer(buffer.contents, static_cast<jlong>(buffer.length));
 }
 
 // Encodes and commits one pass on the game's queue: clear colour and depth,

@@ -360,8 +360,10 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_MetalNative_queueT
 
 // The Metal pixel format of a texture, as its raw number; 0 for a null pointer.
 JNIEXPORT jint JNICALL Java_io_github_srjefers_olivine_metal_MetalNative_pixelFormat(JNIEnv*, jclass, jlong texturePointer) {
-    id<MTLTexture> texture = objectOf(texturePointer);
-    return texture == nil ? 0 : static_cast<jint>(texture.pixelFormat);
+    @autoreleasepool {
+        id<MTLTexture> texture = objectOf(texturePointer);
+        return texture == nil ? 0 : static_cast<jint>(texture.pixelFormat);
+    }
 }
 
 // Creates the context and compiles the shaders and the pipeline for the given
@@ -572,8 +574,10 @@ JNIEXPORT void JNICALL Java_io_github_srjefers_olivine_metal_MetalNative_passCou
 // Bytes the Metal device has allocated for this process. This counts the
 // game's own textures and buffers too: they live on the same device.
 JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_MetalNative_deviceAllocatedBytes(JNIEnv*, jclass, jlong devicePointer) {
-    id<MTLDevice> device = objectOf(devicePointer);
-    return device == nil ? -1 : static_cast<jlong>(device.currentAllocatedSize);
+    @autoreleasepool {
+        id<MTLDevice> device = objectOf(devicePointer);
+        return device == nil ? -1 : static_cast<jlong>(device.currentAllocatedSize);
+    }
 }
 
 // A one-line description of a Metal device, for the log.
