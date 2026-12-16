@@ -58,6 +58,11 @@ public final class BenchConfig {
 	 * levels from the coarser side, to search them for holes. Land is new in the lap, so a mesh can be late there.
 	 */
 	public static final int LAP_SHOTS = Integer.getInteger("olivine.bench.lapShots", 0);
+	/**
+	 * During that lap, also take a picture at each of these ticks of it, borders or not, to see the same frame with
+	 * other settings: {@code -Dolivine.bench.lapShotTicks=212,480}, in rising order.
+	 */
+	public static final int[] LAP_SHOT_TICKS = ticks(System.getProperty("olivine.bench.lapShotTicks", ""));
 	/** The render distance the driver sets. The benchmark's is 12; other values are for trying out changes to it. */
 	public static final int RENDER_DISTANCE = Integer.getInteger("olivine.bench.renderDistance", 12);
 	/** In SHOTS, stand at this many points spread evenly over the route instead of at the fixed viewpoints. */
@@ -86,5 +91,17 @@ public final class BenchConfig {
 			case "shots" -> Mode.SHOTS;
 			default -> Mode.NONE;
 		};
+	}
+
+	private static int[] ticks(String list) {
+		if (list.isBlank()) {
+			return new int[0];
+		}
+		String[] parts = list.split(",");
+		int[] ticks = new int[parts.length];
+		for (int i = 0; i < parts.length; i++) {
+			ticks[i] = Integer.parseInt(parts[i].trim());
+		}
+		return ticks;
 	}
 }

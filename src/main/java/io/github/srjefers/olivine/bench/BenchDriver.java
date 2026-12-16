@@ -165,6 +165,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	/** The lap before the measured flight is flown at this many times the route's speed. */
 	private static final int PRELAP_SPEED = 2;
 	private int prelapTick;
+	/** How many of the pictures asked for at given ticks of the lap have been taken. */
+	private int tickShots;
 	private int flyTick;
 	private long flyStartNs;
 	/** Frames drawn since the chunks settled at the current viewpoint, and the time the LOD took of the render thread in them. */
@@ -250,6 +252,15 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			this.pendingShot = null;
 			Minecraft mc = Minecraft.getInstance();
 			Screenshot.grab(mc.gameDirectory, file, mc.gameRenderer.mainRenderTarget(), 1, message -> { });
+		}
+		if (this.phase == Phase.PRELAP && this.tickShots < BenchConfig.LAP_SHOT_TICKS.length
+			&& this.prelapTick >= BenchConfig.LAP_SHOT_TICKS[this.tickShots]) {
+			Minecraft mc = Minecraft.getInstance();
+			String shot = BenchConfig.VARIANT + "-tick-" + BenchConfig.LAP_SHOT_TICKS[this.tickShots++] + ".png";
+			Screenshot.grab(mc.gameDirectory, shot, mc.gameRenderer.mainRenderTarget(), 1, message -> { });
+			Olivine.LOG.info("Lap screenshot {} at tick {} of the lap, asked for: {} borders seen from the coarser side",
+				shot, this.prelapTick, lodCoarseSideBorders.getAsInt());
+			lodLog.run();
 		}
 		if (this.phase == Phase.PRELAP && this.lapShots < BenchConfig.LAP_SHOTS && this.framesSinceLapShot++ >= LAP_SHOT_GAP) {
 			// The LOD's pass for this frame is already encoded, so the count is this frame's.
