@@ -14,6 +14,8 @@ import java.util.Map;
  * run is over, so recording does not disturb the frames it measures.
  */
 final class FrameLog {
+	static final String[] LOD_COLUMNS = {"lod_bytes", "lod_mesh_bytes", "lod_dropped", "lod_asked", "lod_refused"};
+
 	private final int capacity;
 	private final long[] timeNs;
 	private final long[] frameNs;
@@ -28,6 +30,8 @@ final class FrameLog {
 	private final long[] renderCpuNs;
 	private final long[] drawableWaitNs;
 	private final long[] captureNs;
+	/** The LOD's own Metal bytes, its meshes' bytes, and its meshes dropped, asked for again and refused so far. */
+	private final long[][] lod = new long[LOD_COLUMNS.length][];
 	private final int[] tick;
 	private final byte[] focused;
 	private int count;
@@ -48,6 +52,9 @@ final class FrameLog {
 		this.renderCpuNs = new long[capacity];
 		this.drawableWaitNs = new long[capacity];
 		this.captureNs = new long[capacity];
+		for (int c = 0; c < LOD_COLUMNS.length; c++) {
+			this.lod[c] = new long[capacity];
+		}
 		this.tick = new int[capacity];
 		this.focused = new byte[capacity];
 	}
@@ -80,6 +87,16 @@ final class FrameLog {
 		return this.count;
 	}
 
+	/** The LOD's figures for the frame added last, in the order of LOD_COLUMNS. */
+	void setLod(long[] values) {
+		if (this.count == 0 || this.overflow) {
+			return;
+		}
+		for (int c = 0; c < LOD_COLUMNS.length; c++) {
+			this.lod[c][this.count - 1] = values[c];
+		}
+	}
+
 	/**
 	 * Writes the samples as CSV. {@code lodGpuNs} gives the GPU time of the
 	 * LOD pass per frame index, or is null when nothing measured it;
@@ -97,7 +114,8 @@ final class FrameLog {
 			}
 			w.write("# frames=" + this.count + " overflow=" + this.overflow);
 			w.newLine();
-			w.write("frame,t_ns,tick,frame_ns,lod_cpu_ns,lod_gpu_ns,footprint_bytes,metal_bytes,disk_bytes,focused,acquire_ns,submit_ns,present_ns,gpu_all_ns,queue_submit_ns,await_ns,render_cpu_ns,drawable_wait_ns,capture_ns,gpu_busy_ns");
+			w.write("frame,t_ns,tick,frame_ns,lod_cpu_ns,lod_gpu_ns,footprint_bytes,metal_bytes,disk_bytes,focused,acquire_ns,submit_ns,present_ns,gpu_all_ns,queue_submit_ns,await_ns,render_cpu_ns,drawable_wait_ns,capture_ns,gpu_busy_ns,"
+				+ String.join(",", LOD_COLUMNS));
 			w.newLine();
 			StringBuilder sb = new StringBuilder(128);
 			for (int i = 0; i < this.count; i++) {
@@ -122,6 +140,9 @@ final class FrameLog {
 					.append(this.drawableWaitNs[i]).append(',')
 					.append(this.captureNs[i]).append(',')
 					.append(queueBusyNs != null && i < queueBusyNs.length ? queueBusyNs[i] : -1L);
+				for (long[] column : this.lod) {
+					sb.append(',').append(column[i]);
+				}
 				w.write(sb.toString());
 				w.newLine();
 			}

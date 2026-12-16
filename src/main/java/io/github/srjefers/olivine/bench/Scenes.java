@@ -25,6 +25,7 @@ final class Scenes {
 			case "nether" -> nether();
 			case "strip" -> strip();
 			case "stripzoom" -> stripZoom();
+			case "leave" -> leave();
 			default -> List.of();
 		};
 	}
@@ -129,6 +130,20 @@ final class Scenes {
 			new BenchDriver.Stop("to-the-nether", Route.at(0), false,
 				"execute in minecraft:the_nether run tp @a 80.5 100 0.5"),
 			new BenchDriver.Stop("nether", new Route.Pose(80.5, 100.0, 0.5, 0.0F, 10.0F), true));
+	}
+
+	/**
+	 * Leaving the world and coming back to it. The LOD is looked at from the
+	 * route's start, the world is left for the title screen, where the log
+	 * has the Metal memory once a second, and the same world is opened again
+	 * and looked at from the same place. With the lap before the stops, the
+	 * LOD holds the land of the whole route when the world is left.
+	 */
+	private static List<BenchDriver.Stop> leave() {
+		return List.of(
+			new BenchDriver.Stop("before", Route.at(0), true),
+			BenchDriver.Stop.leaving("leave", Route.at(0)),
+			new BenchDriver.Stop("after", Route.at(0), true));
 	}
 
 	/** The strip ends this far east. The land ends at about x 4,740, and the sea beyond it is walked for a little. */

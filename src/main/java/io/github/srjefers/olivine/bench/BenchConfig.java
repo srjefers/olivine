@@ -69,6 +69,12 @@ public final class BenchConfig {
 	 */
 	public static final boolean IMPROVED_TRANSPARENCY = Boolean.getBoolean("olivine.bench.improvedTransparency");
 	public static final boolean IMPROVED_FOG = !"false".equalsIgnoreCase(System.getProperty("olivine.bench.improvedFog", "true"));
+	/**
+	 * Frames a run can record, GPU times included: 400,000, or more when {@code olivine.bench.seconds} asks for a
+	 * flight long enough to need them at 150 frames a second.
+	 */
+	public static final int FRAME_CAPACITY =
+		(int) Math.max(400_000L, (Math.max(1L, Integer.getInteger("olivine.bench.seconds", 120)) + 60L) * 150L);
 
 	private BenchConfig() { }
 

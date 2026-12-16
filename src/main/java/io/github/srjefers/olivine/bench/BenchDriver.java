@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -25,6 +26,8 @@ import net.minecraft.client.InactivityFpsLimit;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.commands.CommandSourceStack;
@@ -51,7 +54,7 @@ import net.minecraft.world.phys.Vec3;
  * only stores numbers in arrays.
  */
 public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.FrameListener {
-	private enum Phase { BOOT, ENTERING, STOPS, PRELAP, SETTLE, FLY, SHOTS, FINISHING, DONE }
+	private enum Phase { BOOT, ENTERING, STOPS, PRELAP, SETTLE, FLY, SHOTS, LEFT, FINISHING, DONE }
 
 	/**
 	 * One place the driver goes to and waits at.
@@ -60,9 +63,10 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	 * @param use whether the use key is held down here, which looks through a spyglass the player holds
 	 * @param hud whether the HUD is shown here, and with it the hand of a player who is not a spectator
 	 * @param passing whether SHOTS only passes through: it goes on as soon as the chunks here are loaded and the LOD has copied them
+	 * @param leave whether the world is left here for the title screen, for LEAVE_TICKS, and then opened again
 	 * @param commands run on the server once the chunks here have settled
 	 */
-	record Stop(String name, Route.Pose pose, boolean shot, boolean use, boolean hud, boolean passing, String... commands) {
+	record Stop(String name, Route.Pose pose, boolean shot, boolean use, boolean hud, boolean passing, boolean leave, String... commands) {
 		Stop(String name, Route.Pose pose) {
 			this(name, pose, true);
 		}
@@ -72,25 +76,32 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 
 		Stop(String name, Route.Pose pose, boolean shot, boolean use, String... commands) {
-			this(name, pose, shot, use, false, false, commands);
+			this(name, pose, shot, use, false, false, false, commands);
 		}
 
 		/** The same stop with the HUD shown. */
 		Stop withHud() {
-			return new Stop(this.name, this.pose, this.shot, this.use, true, this.passing, this.commands);
+			return new Stop(this.name, this.pose, this.shot, this.use, true, this.passing, this.leave, this.commands);
 		}
 
 		/** A stop on the way to somewhere else: no picture, no commands, and no wait beyond the chunks. */
 		static Stop passing(String name, Route.Pose pose) {
-			return new Stop(name, pose, false, false, false, true);
+			return new Stop(name, pose, false, false, false, true, false);
+		}
+
+		/** A stop at which the world is left for the title screen, and opened again after LEAVE_TICKS. */
+		static Stop leaving(String name, Route.Pose pose) {
+			return new Stop(name, pose, false, false, false, false, true);
 		}
 	}
 
 	/** After a stop's commands the driver waits this many ticks: a change of dimension or of light has to reach the client. */
 	private static final int COMMAND_WAIT_TICKS = 200;
+	/** At a stop that leaves the world, the driver stays on the title screen this long, writing the LOD's memory each second. */
+	private static final int LEAVE_TICKS = 20 * 15;
 
-	/** Frames recorded per run at most; about 20 MB of arrays. */
-	private static final int LOG_CAPACITY = 400_000;
+	/** Frames recorded per run at most; about 30 MB of arrays for 400,000. */
+	private static final int LOG_CAPACITY = BenchConfig.FRAME_CAPACITY;
 	private static final int ENTER_TIMEOUT_TICKS = 20 * 300;
 
 	/** Set by the renderer: bytes the Metal device has allocated, or -1. */
@@ -122,6 +133,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	public static volatile Runnable lodLog = () -> { };
 	/** Set by the renderer: extra header lines for the CSV. */
 	public static volatile Supplier<Map<String, String>> rendererInfo = Map::of;
+	/** Set by the renderer: fills in the LOD's figures for a recorded frame, in the order of FrameLog.LOD_COLUMNS. */
+	public static volatile Consumer<long[]> lodCapCounts = values -> java.util.Arrays.fill(values, -1L);
+	private final long[] lodValues = new long[FrameLog.LOD_COLUMNS.length];
+	/** True while the world that a stop left is being opened again. */
+	private boolean reentering;
 
 	private final ProcessMemory memory = new ProcessMemory();
 	private final ThreadClock renderThreadClock = new ThreadClock();
@@ -207,6 +223,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 				renderCpu,
 				drawableWait,
 				capture);
+			lodCapCounts.accept(this.lodValues);
+			this.log.setLod(this.lodValues);
 			frameIndexSink.accept(this.log.count());
 		}
 		this.lastFrameNs = nowNs;
@@ -251,6 +269,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			case SETTLE -> this.settleBeforeFlight(mc);
 			case FLY -> this.fly(mc);
 			case SHOTS -> this.takeShots(mc);
+			case LEFT -> this.awayFromTheWorld(mc);
 			case FINISHING -> {
 				// The last frames' GPU times arrive a little after the frames themselves.
 				if (this.phaseTicks == 20 && BenchConfig.MODE == BenchConfig.Mode.RUN && this.flyTick >= Route.TOTAL_TICKS) {
@@ -341,6 +360,15 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 		LocalPlayer player = mc.player;
 		Olivine.LOG.info("Entered the world at {} {} {}", player.getX(), player.getY(), player.getZ());
+		if (this.reentering) {
+			// Back in the world a stop left: the stops go on after it.
+			this.reentering = false;
+			lodLog.run();
+			this.stopIndex++;
+			this.startStop(mc);
+			this.to(Phase.SHOTS);
+			return;
+		}
 		String heightmapFile = System.getProperty("olivine.bench.heightmap", "");
 		if (!heightmapFile.isBlank()) {
 			this.dumpHeightmap(mc, heightmapFile);
@@ -464,6 +492,13 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			}
 		}
 		this.afterSettleTicks++;
+		if (stop.leave()) {
+			Olivine.LOG.info("Stop {}: leaving the world", stop.name());
+			lodLog.run();
+			mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
+			this.to(Phase.LEFT);
+			return;
+		}
 		if (this.afterSettleTicks == 1) {
 			this.stillFrames = 0;
 			this.stillLodCpuNs = 0L;
@@ -520,6 +555,20 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		if (this.afterSettleTicks >= 80) {
 			this.stopIndex++;
 			this.startStop(mc);
+		}
+	}
+
+	/** On the title screen after a stop left the world: the LOD's memory once a second, then the world again. */
+	private void awayFromTheWorld(Minecraft mc) {
+		if (this.phaseTicks % 20 == 0) {
+			Olivine.LOG.info("Away from the world for {} s", this.phaseTicks / 20);
+			lodLog.run();
+		}
+		if (this.phaseTicks >= LEAVE_TICKS && mc.level == null && mc.gui.screen() instanceof TitleScreen) {
+			Olivine.LOG.info("Opening the world again");
+			this.reentering = true;
+			mc.createWorldOpenFlows().openWorld(BenchConfig.WORLD, () -> this.fail(mc, "opening the world again was cancelled"));
+			this.to(Phase.ENTERING);
 		}
 	}
 

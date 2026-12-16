@@ -165,7 +165,7 @@ public final class LodRenderer implements MainPass.Drawer {
 	private record Retired(QuadArena.Range range, long lastPass) { }
 
 	/** GPU times are kept for this many recorded frames. */
-	private static final int GPU_TIME_CAPACITY = 400_000;
+	private static final int GPU_TIME_CAPACITY = BenchConfig.FRAME_CAPACITY;
 	/**
 	 * Depth is reversed, so this moves the LOD back by about a two-thousandth
 	 * of its distance. Where LOD and real terrain show the same surface, the
@@ -400,6 +400,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.chores = chores;
 		this.ask = ask;
 		BenchDriver.metalBytes = () -> this.export == null ? -1L : MetalNative.deviceAllocatedBytes(this.export.mtlDevice);
+		BenchDriver.lodCapCounts = this::capCounts;
 		BenchDriver.lodGpuNsByFrame = () -> {
 			long ctx = this.context;
 			if (ctx == 0L) {
@@ -662,7 +663,9 @@ public final class LodRenderer implements MainPass.Drawer {
 	public String capNow() {
 		QuadArena a = this.arena;
 		float keptOut = (float) Math.sqrt(this.dropFromSquared) * LEVEL_DISTANCE;
-		return "cap " + (QuadArena.CAP_BYTES >> 20) + " MB, budget " + (QuadArena.MESH_BUDGET >> 20) + " MB, held " + (this.bytesHeld() >> 10)
+		long device = this.export == null ? -1L : MetalNative.deviceAllocatedBytes(this.export.mtlDevice);
+		return "cap " + (QuadArena.CAP_BYTES >> 20) + " MB, budget " + (QuadArena.MESH_BUDGET >> 20) + " MB, device " + (device >> 10)
+			+ " KB, LOD held " + (this.bytesHeld() >> 10)
 			+ " KB (peak " + (this.peakBytesHeld >> 10) + " KB) in " + (a == null ? 0 : a.blockCount()) + " blocks, meshes " + (a == null ? 0L : a.quadsInUse() * QuadList.BYTES >> 10)
 			+ " KB; ranked " + (this.rankedBytes >> 10) + " KB, under rank 1 " + (this.nearBytes >> 10) + " KB, kept " + (this.keptBytes >> 10)
 			+ " KB; level 0 kept out to " + (Float.isInfinite(keptOut) ? "everywhere" : Math.round(keptOut) + " blocks")

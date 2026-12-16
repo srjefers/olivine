@@ -128,6 +128,8 @@ public final class Lod {
 		BenchDriver.lodLog = () -> {
 			if (level != null) {
 				logState();
+			} else {
+				Olivine.LOG.info("LOD memory, no world drawn: {}", renderer.capNow());
 			}
 		};
 		MainPass.setDrawer(renderer);
