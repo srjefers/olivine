@@ -1019,3 +1019,130 @@ With the default cap the LOD took 0.0605 ms of the render thread in session 6 an
 - The loop of 30 minutes, at `93e56d3`: `20261216-155832-lod-loop64`.
 
 The logs and raw files are in `run/bench/results/`, which Git ignores. The pictures, and crops of the land right past the game's terrain at full size and labelled, are in `run/screenshots/phase-2/session-6b/` on the dev Mac, which Git ignores.
+
+## Session 7, 2026-12-17: the GPU limit, and the exit criteria
+
+**Where it stands.** Held at 120 frames per second by the display, the GPU of the dev Mac spends 91% of the time it is on at its lowest clock step, 338 MHz of the 1,578 its power manager lists. The LOD's pass costs the same number of the GPU's cycles at any step, so its 1.76 ms measured paced is 0.37 to 0.44 ms at the top step, worked out, against a limit of 0.5 ms, and 0.56 ms was measured with a load that held the GPU at 1,243 MHz on average. The figure every flight measured so far made the cost look about four times larger than the work is. The five rows of "Open" given to this session are answered, each exit criterion of the phase is judged below with its figure and its run, and the GPU limit is put to you with its options and a recommendation. The phase is ready for you to judge.
+
+The work is one commit on the branch `jefers/phase-2-levels`, after `1075992`, and this text. It builds.
+
+| Commit | What |
+|---|---|
+| `ccd9097` | Step 29: a debug switch, `-Dolivine.debug.gpuLoad=n`, that runs fixed GPU arithmetic after each pass, and two columns in the CSV for it. Off by default; with it off nothing is encoded |
+
+The screen's brightness was turned all the way down tonight, which no earlier flight had. The first flight, with the default cap and before any change, measured as session 6b's three: the pass 1.78 ms at the median, the GPU busy with a frame for 4.73 ms, 120 frames per second and one hitch, against 1.77 ms, 4.69 ms and 120 (`20261216-233235-lod-s7bright`). So tonight's flights compare with the earlier ones.
+
+### What the GPU runs at while the display paces the game
+
+The question left open since session A: in the flights the pass takes 1.77 ms, and in the few frames where the display stopped pacing the game it took a quarter of that. The guess was that the paced game gives the GPU so little to do that it runs at a low clock. It holds.
+
+How it was measured:
+
+- **The GPU's clock.** A small program outside the repository reads, once a second, how long the GPU spent in each of its performance states, through IOReport, the library macOS's own tools use; it needs no root. The GPU has an off state and 15 steps. What each step runs at comes from the `voltage-states9` table of the power manager in the IORegistry: 338, 618, 796, 924, 952, 1,056, 1,062, 1,182, 1,182, 1,312, 1,242, 1,380, 1,326, 1,470 and 1,578 MHz. That this table belongs to the GPU is read from its 16 entries matching the 16 states, not from Apple's documentation (TV). "Clock" below is the mean over the time the GPU was on, in the 120 recorded seconds of a flight.
+- **A load that holds the GPU's clock up** (step 29). With `-Polivine.debug.gpuLoad=n` a compute kernel of n rounds of multiply-adds per thread, 65,536 threads, runs after every pass in a command buffer of its own, which waits on the GPU for the pass to finish. The display still paces the game. The CSV records the load's own GPU time, and counts the passes that began before the load ahead of them ended: none did in any flight, so the pass's time is its own. Off by default; with it off nothing is encoded.
+
+Each flight is the benchmark's, with the default settings and the default cap, at 120 frames per second and clean by `bench/check_run.py`:
+
+| Flight | Load after each pass | GPU on | Clock while on | Of it at 338 MHz | Pass, median, mean and p99 | The load's own time |
+|---|---|---|---|---|---|---|
+| The finals, `20261217-000243`, `001027` and `001811-lod-s7final` | none | 65 to 68% | 371 to 396 MHz | 87 to 93% | 1.73 to 1.78, 1.59 to 1.71, 2.15 to 2.32 ms | |
+| `20261216-234116-lod-s7probe1500` | 1,500 rounds | 77% | 374 MHz | 91% | 1.78, 1.70, 2.11 ms | 0.41 ms |
+| `20261216-233724-lod-s7load30k` | 30,000 | 80% | 811 MHz | 1.5% | 0.81, 0.83, 1.22 ms | 3.48 ms |
+| `20261216-234900-lod-s7load30k` | 30,000 | 83% | 807 MHz | 1.3% | 0.81, 0.81, 1.12 ms | 3.48 ms |
+| `20261216-234509-lod-s7load60k` | 60,000 | 85% | 1,243 MHz | 1.7% | 0.56, 0.56, 0.71 ms | 4.52 ms |
+
+- **Paced, the GPU sits on its lowest step.** In the three finals it was on 65 to 68% of the time and at 338 MHz for 87 to 93% of that; with the LOD off, 52% of the time and 98 to 99% at 338 MHz. With a load after each pass the clock climbs, and the pass gets shorter in step with it.
+- **The pass costs the same number of the GPU's cycles at any step.** Its median times the mean clock is 665 thousand cycles at 374 MHz, 659 at 811 and 692 at 1,243. The load's own time follows the clock the same way, 94 thousand cycles for each thousand rounds at 807, 811 and 1,243 MHz, which is also a check of the clock the reader gives.
+- **At the GPU's top step,** 1,578 MHz, the pass would take 0.37 to 0.44 ms at the median and 0.47 to 0.56 ms at p99 (worked out from the rows above). The reader counts time in each step once a second and cannot tell which step a given frame ran at: the lower figure takes the frame at the step the GPU spent most of its time at, the higher one at the mean clock. The flight the display did not pace, `20261216-151603-lod-cap768`, measured 0.46 ms in its unpaced windows; its clock was not read.
+- **So the paced figure makes the pass look about four times longer** than at the top clock: 1.78 ms against 0.37 to 0.44. The work is the same; the GPU runs slower because the paced game asks little of it. What the GPU's governor looks at to choose a step is not documented; it held the lowest step while the GPU was on 77% of the time, and climbed only when the load kept it on more.
+- **The game's own work** slows the same way: the GPU is busy with a frame for 4.7 ms when paced and was busy for 1.18 ms in the unpaced windows of the disturbed flight.
+
+**What it means for the gate.** DESIGN.md gets the gate by dividing the LOD's 3.0 ms on a base M1 by 6, an assumed factor between this Mac's GPU and a base M1's. A factor between two GPUs compares what each does flat out, so it takes both at their top clock. This Mac's GPU is an Apple M4 Max with 40 cores (`system_profiler SPDisplaysDataType`), whose top step is 1,578 MHz by the table above. A base M1 has a GPU of 7 or 8 cores by Apple's specifications, not checked tonight (TV); its clock is not known here, and no M1 was measured. Measured paced, the M4 Max runs at a quarter of its top clock, so dividing the M1's budget by 6 and comparing it with a paced figure counts the M4 Max's spare clock against the LOD. What can be said about a base M1: if the factor of 6 holds and the M1 runs at its top clock when the LOD and the game fill a good part of its frame, the pass at the default would take 2.2 to 2.6 ms there at the median (worked out), under the 3.0 ms. What cannot be said: whether the factor is 6, whether the M1's governor climbs as this one does, and how a GPU with an eighth of the memory bandwidth (TV) takes a pass that draws 0.62 million quads. Only a base M1 can tell.
+
+### The five rows of "Open"
+
+**Late frames of 15 to 19 ms.** Counted by a program outside the repository in every flight in `run/bench/results/` that `bench/check_run.py` calls clean, tonight's included, over every frame each CSV records, the warm-up's too: a late frame is one over twice its flight's median.
+
+| | Flights | Minutes recorded | Late frames | Per minute |
+|---|---|---|---|---|
+| The LOD off (`baseline`) | 13 | 30.3 | 9 | 0.30 |
+| The LOD on, every variant | 76 | 208.3 | 57 | 0.27 |
+| The LOD on, at the default since session 5 | 26 | 60.7 | 10 | 0.16 |
+
+- With the LOD off they come as often as with it on. They are the game's, or the Mac's, and not the LOD's.
+- Of the 57 with the LOD on, 10 had the GPU busy for more than a frame's 8.3 ms: eight with level 0 alone, tonight's two among them, one at 768 and one in a flight of the fixes before phase 2, which drew level 0 alone too. In each the pass itself took 6 to 9 ms. Those are the LOD's, and they come only where it draws far more than the default.
+- In 43 of the others the GPU was busy for 1.6 to 8.0 ms, under a frame, and in 19 of those the driver's submit took more than 12 ms, against 7.8 at the median. Four come from flights that did not record the GPU's time.
+- The six finals flown tonight on the same code had 1, 1 and 0 hitches with the LOD off and 0, 1 and 1 with it on.
+- **Closed** for the default. The late frames with level 0 alone or at 768 go with the pass's own long frames, which are part of the GPU cost below.
+
+**The pass's p99 at 2.45 or at 2.70 ms.** The pass's time is a number of the GPU's cycles over the clock it runs at, and the clock moves between steps from one second to the next: in tonight's three finals the GPU spent 87 to 93% of its time on at the lowest step and the rest higher, and their p99 was 2.15 to 2.32 ms. A frame drawn at 338 MHz takes 1.8 times as long as the same frame at 618. The flights of phase 1 and of sessions A and B did not record the clock, so it cannot be shown for them; the median, which is the same in all of them, says the work was the same. **Closed:** the p99 of a paced flight measures the GPU's clock as much as the LOD. The judgement below uses figures that take the clock out.
+
+**The pass faster when the display does not pace.** Answered above: the work is the same, and the clock is higher. **Closed.**
+
+**The line of 0.34 ms plus 2.14 ms for each million quads.** It was fitted to session 2's flights, which all held the GPU near its lowest step. With level 0 alone, `20261216-235252-lod-s7l0`, the pass draws 1.63 million quads in 2.48 ms at the median, with the GPU at 543 MHz on average and 43% of its time on at 338, where the default flight sits at 374 MHz and 91%. The more the pass draws, the higher the GPU climbs, so its time grows more slowly than the quads. In cycles that flight costs 1.34 million, 2.0 times the default's for 2.6 times the quads; whether far quads also cost less than near ones, two flights cannot tell. **Closed:** a line in milliseconds does not describe the pass; one in cycles might, and needs more flights with the clock read.
+
+**The spyglass.** Played again with the clock read, `20261216-235644-lod-s7zoom`: at the two views through it the pass took 2.98 to 3.57 ms for 1.49 and 1.53 million quads, with the GPU at 391 to 435 MHz. With the load, `20261216-235747-lod-s7zoomload`, it took 1.38 to 1.64 ms at 782 to 963 MHz. Both are 1.26 to 1.45 million cycles. At the top step that is 0.8 to 0.9 ms (worked out), 1.6 to 1.8 times the limit, and by the assumed factor about 5 ms on a base M1. The game held 119.5 to 120 frames per second. **Not closed:** it is the one view where the LOD is over its limit at the top clock. It is put to you in the judgement below, and the settings of phase 5 are where a player could give some of it back.
+
+### The exit criteria, one by one
+
+Row 2 of the plan's table of phases, and row 1's frame limits, which row 2 takes over. "The finals" are the three flights of the LOD and the three of the baseline flown tonight on the final code, `20261216-235851`, `20261217-000635` and `20261217-001418-baseline`, and `20261217-000243`, `001027` and `001811-lod-s7final`; the figures are the middle run's, with the range.
+
+| Criterion, as the plan writes it | Figure | Run | Measured or worked out | Met? |
+|---|---|---|---|---|
+| VRAM ≤ cap in a 30-minute loop with the cap halved | 56.2 MB held in every frame of 30 minutes, under a cap of 64 MB; the device's figure did not move | `20261216-155832-lod-loop64` (session 6b) | Measured | Met at 64 MB, half of what a flight holds. Half the default cap, 384 MB, was not flown: a flight holds 128 MB, so it could not fail |
+| Capture ≤ 0.3 ms per frame (p99) | 0.003 ms a frame, 0.056 ms at p99 (0.055 to 0.058) | The finals | Measured | Met. The longest copy was 9.05 ms, once, in `001027`; the loop had one of 5.96 ms in 30 minutes. Both are outside the p99 |
+| LOD ≤ 3 ms per frame (p99) | As phase 1 read it, the pass's GPU time and the LOD's render-thread time at p99, as measured on this Mac: 2.19 ms and 0.103 ms, 2.29 ms together (2.25 to 2.42) | The finals | Measured | Met. Beside it: the render thread alone takes 0.059 ms at the median and 0.103 at p99, against 0.67 ms and 1.33 ms for this Mac (DESIGN.md's 1.0 and 2.0 ms over 1.5): met. The GPU against its gate for this Mac is the last row |
+| Hitches ≤ baseline + 1 | The LOD: 0, 1 and 1. The baseline: 1, 1 and 0. Middle run: 1 against 1 | The finals | Measured | Met |
+| Debug build asserts no disk access or GPU wait on the render thread | `ThreadRules`, with `-Dolivine.debug=true`, checks seven places: off the render thread, storing a mesh, compiling the LOD's pipelines and letting go of its GPU memory; on it, the three calls of chunk capture and resetting the renderer. The build's `checkNative` refuses any line of the native code with `waitUntil` in it, comments too. A play of the scene `levels` with the checks on, on the final code, logged none. In a trial that was not committed, a call of each kind from the wrong thread made each of the two checks fire once, and a line with `waitUntilCompleted` added to the native code stopped the build | `20261217-002204-lod-s7debug`; the trial `20261217-002317-lod-s7trial` | Checked | Met as far as the checks reach. They do not see disk access as such: Olivine has no disk code before phase 3, and only the places named are guarded. Nothing sees a wait on a lock, a sleep or a `Future.get` on the render thread, or a wait for the GPU written without `waitUntil`, such as a semaphore. The flights run without the property, so the checks run only in plays that ask for them |
+| A horizon out to the configured distance, without holes between levels | Land out to the LOD's end, 4,096 blocks, was seen only on session 4's strip, where levels 2 and 3 were drawn; the benchmark's land ends about 1,470 blocks away, and a whole horizon waits for phase 3. No border was seen from the coarser side in the frames ten flights record. In the lap before a flight, where land is new, a tree beside a section held back while a mesh is late had the side of its leaves open in 9 of 28 pictures, and in none of 34 with trees kept solid | Session 4's plays of `strip` and `stripzoom`; session 5's pictures in `run/screenshots/phase-2/session-5/` | Seen in pictures, and counted by the renderer | Met for land seen before. Not met while a mesh is late, by the gap the rule for trees opens; whether that gap is closed is yours to say |
+| The GPU limit of phase 1: the pass ≤ 0.5 ms on this Mac | Paced: 1.76 ms at the median (1.73 to 1.78), 2.19 ms at p99 (2.15 to 2.32). At the top clock: 0.37 to 0.44 ms, and 0.47 to 0.56 ms at p99 | The finals; the load's flights | Paced measured; at the top clock worked out from the clock read beside the flights | Not met as measured paced. At the top clock, met at the median and at the limit at p99. The judgement is below |
+
+### The judgement, for you
+
+**What the GPU limit is for.** DESIGN.md gives the LOD 3.0 ms of GPU time in a frame of 16.7 ms on a base M1, so that a player on the slowest Mac Olivine aims at keeps 60 frames per second with the far land drawn. Nobody has a base M1, so the limit is checked on this Mac through an assumed factor: 3.0 ms divided by 6 is 0.5 ms for the pass on the M4 Max.
+
+**What it measures today,** at the default (level distance 512, the far plane raised, the default cap), on this Mac:
+
+| Reading | Pass, median | Pass, p99 | Against 0.5 ms |
+|---|---|---|---|
+| Paced, as every flight measured it so far | 1.76 ms (1.73 to 1.78) | 2.19 ms (2.15 to 2.32) | 3.5 times over |
+| With the load holding the GPU at 1,243 MHz on average | 0.56 ms | 0.71 ms | 1.1 and 1.4 times over |
+| At the top step, 1,578 MHz (worked out) | 0.37 to 0.44 ms | 0.47 to 0.56 ms | under at the median, at it at p99 |
+| Unpaced by accident, 50 seconds of one flight | 0.46 ms | | under |
+
+The work in the pass is the same in every row: 0.6 to 0.7 million cycles of the GPU at the median. Only the clock changes. The game holds 120 frames per second in every row.
+
+**The options.**
+
+1. **Judge the pass at the GPU's top clock.** Its time is read with the clock beside it and scaled to the top step. The default meets the limit at the median and is at it at p99, within what the reader can tell. In the game nothing changes. It costs a reader of the clock in the benchmark, which today is a program outside the repository, and it trusts that the pass's cycles stay the same at every clock, which five flights show between 374 and 1,243 MHz. The factor of 6 stays assumed.
+2. **Keep the paced figure.** The limit is 3.5 times over and stays over. Meeting it means drawing less: a level distance under 512, which you ruled out, a shorter reach than 4,096, which you decided, or a renderer built another way, which this session was not to start. In the game the far land would be coarser or end nearer. It is also the figure that says least about a slower Mac: the M4 Max is measured at a quarter of its clock, and the M1 would not run at a quarter of its own while the LOD fills its frame.
+3. **Leave the limit unjudged until a slower Mac reports** (phase 7), and close phase 2 on what this Mac measures: 2.29 ms at p99 for the pass and the render thread together, under 3 ms, as phase 1 read "LOD at most 3 ms". In the game nothing changes. It leaves the base M1 a guess for longer.
+
+**Recommended: 1, with 3's caveat written beside it.** The paced figure measures this Mac's spare clock more than the LOD, and the factor of 6 already compares the two GPUs flat out. At the top clock the default fits the budget DESIGN.md set at the median, and its p99 is at the limit. Whether a base M1 really keeps 60 frames per second only a base M1 can say, so the factor stays assumed until players report. The spyglass is the exception: at the top clock it is 0.8 to 0.9 ms, 1.6 to 1.8 times the limit, and on a base M1 that would be about 5 ms of the 16.7 by the same factor. You decided that land through the spyglass shows its whole shape (2026-12-11); a slower Mac then pays for it while the spyglass is up, unless the setting for the level distance or the reach, which comes in phase 5, lets the player give some back.
+
+The phase's other criteria are judged in the table above. The phase is ready for you to judge.
+
+### Not done
+
+- **A way to let the game run unpaced on purpose,** and the pass encoded several times in one frame, were not built. The load answered the question with the display still pacing, and the clock reader showed why.
+- **The clock of the earlier flights** is not known, since nothing read it then, so the p99 of each of them cannot be explained one by one.
+- **A base M1,** or any Mac other than this one, was not measured. Everything said of it is worked out with the assumed factor.
+- **The loop at half the default cap,** 384 MB, was not flown, as in session 6b: a flight holds 128 MB, so the cap would never act.
+- **The reader of the clock** is not in the repository. It lives in the session's scratch folder, with the programs that counted the late frames and read the scenes' logs.
+
+### Also seen
+
+- **With the load on, the frame's GPU time counts the load,** since its command buffer is made on the game's queue during the frame. It runs beside the game's own work, so the load's time cannot be taken away from the frame's busy time to give the game's alone. The pass's own time is not touched: no pass began before the load ahead of it ended.
+- **With the LOD off the GPU is on 52% of the time, 98% of it at 338 MHz** (`20261216-235851-baseline`). The game alone also runs at the lowest step.
+- **The governor holds the lowest step while the GPU is on most of the time.** In the flight with the small load the GPU was on 77% of the time and at 338 MHz for 91% of it; it climbed only when the load kept it on 80% and more. What it looks at is not documented.
+
+### Runs
+
+- Tonight's default flight, against session 6b's: `20261216-233235-lod-s7bright`.
+- The load: `20261216-234116-lod-s7probe1500`; `20261216-233724-lod-s7load30k` and `20261216-234900-lod-s7load30k`; `20261216-234509-lod-s7load60k`.
+- Level 0 alone, with the clock read: `20261216-235252-lod-s7l0`.
+- The spyglass: `20261216-235644-lod-s7zoom` and, with the load, `20261216-235747-lod-s7zoomload`.
+- The finals: the LOD's `20261217-000243-lod-s7final`, `20261217-001027-lod-s7final` and `20261217-001811-lod-s7final`; the baseline's `20261216-235851-baseline`, `20261217-000635-baseline` and `20261217-001418-baseline`.
+- The checks of the debug build: `20261217-002204-lod-s7debug` and the trial `20261217-002317-lod-s7trial`.
+
+The logs and raw files are in `run/bench/results/`, which Git ignores. The clock reader's files are in the session's scratch folder and are not kept.
