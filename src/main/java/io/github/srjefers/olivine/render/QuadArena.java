@@ -18,9 +18,16 @@ import java.util.concurrent.atomic.AtomicLong;
  * lock: it only hands ranges back through a queue, and the next worker that
  * stores something puts them on the free list.
  *
- * <p>There is a fixed limit and nothing is thrown out to make room yet: when
- * the arena is full, new meshes are refused. The limit and what to drop
- * first belong to the next phase.
+ * <p>The Metal memory the LOD holds stays under a cap: 768 MB by default, the
+ * VRAM limit of docs/DESIGN.md, and another with {@code
+ * -Dolivine.debug.vramCap=n}, in MB. The cap counts every Metal buffer the
+ * LOD makes: these blocks, the index buffer and the draw tables. The blocks
+ * may take the cap less 4 MB, which is left to the other two; when they are
+ * all made and full, a new mesh is refused. The arena does not choose what
+ * to drop: the renderer, which knows where the camera is, keeps the meshes
+ * under a budget a little smaller than the blocks. What the budget leaves of
+ * the blocks is room for meshes on their way in, for ranges the GPU may
+ * still be reading and for the gaps between ranges.
  *
  * <p>Once every range has been handed back, as when a world is left, a worker
  * can let go of the buffers themselves, and the arena starts again from none.
@@ -28,8 +35,23 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class QuadArena {
 	/** Quads per block: 8 MB. A section's mesh must fit in one block. */
 	public static final int BLOCK_QUADS = 1 << 19;
-	/** 256 MB in all. */
-	public static final int MAX_BLOCKS = 32;
+	public static final long BLOCK_BYTES = (long) BLOCK_QUADS * QuadList.BYTES;
+	/** The cap of docs/DESIGN.md, in MB. */
+	public static final int DEFAULT_CAP_MB = 768;
+	/** Left under the cap for the index buffer and the draw tables. */
+	public static final long OTHER_BYTES = 4L << 20;
+	/** The cap on the LOD's Metal memory: at least three blocks, at most what the native side can hold. */
+	public static final long CAP_BYTES =
+		Math.clamp(Long.getLong("olivine.debug.vramCap", DEFAULT_CAP_MB), 28L, 8192L) << 20;
+	public static final int MAX_BLOCKS = (int) ((CAP_BYTES - OTHER_BYTES) / BLOCK_BYTES);
+	/** All the blocks together. */
+	public static final long BLOCKS_BYTES = MAX_BLOCKS * BLOCK_BYTES;
+	/**
+	 * What the renderer keeps the meshes under: the blocks less an eighth of them, at least two blocks and at
+	 * most half. With the default cap that is 665 MB of meshes in 760 MB of blocks.
+	 */
+	public static final long MESH_BUDGET =
+		BLOCKS_BYTES - Math.min(Math.max(2L * BLOCK_BYTES, BLOCKS_BYTES / 8L), BLOCKS_BYTES / 2L);
 
 	/**
 	 * A run of quads in one block.

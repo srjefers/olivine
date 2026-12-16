@@ -116,7 +116,7 @@ public final class Lod {
 		}
 		workers = new Workers<>(WORKERS, Lod::workerStarted, Lod::build, Lod::mesh, Lod::workerFailed);
 		capture = new ChunkCapture(workers::addBuild, () -> workers.waitingBuilds() < MAX_WAITING_BUILDS);
-		renderer = new LodRenderer(Lod::unpark, workers::addChore);
+		renderer = new LodRenderer(Lod::unpark, workers::addChore, workers::requestMeshFromRenderThread);
 		BenchDriver.rendererInfo = () -> {
 			Map<String, String> info = renderer.describe();
 			info.put("lod_work", describe());
@@ -227,7 +227,7 @@ public final class Lod {
 			"LOD state: copied={} (unlit={} atUnload={} droppedAtUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
 				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | "
 				+ "meshes waiting={} done={} ({} by level) avg={}us ({}) max={}us | drawn sections={} of {} draws={} quads={} of {} arena={}MB refused={} "
-				+ "gpu avg={}us max={}us | worker errors={} | levels avg={}us, trees {}, heap above level 0={}KB | {} | slowest mesh: {} | after the first {}: {}",
+				+ "gpu avg={}us max={}us | worker errors={} | levels avg={}us, trees {}, heap above level 0={}KB | {} | {} | slowest mesh: {} | after the first {}: {}",
 			capture.copied, capture.copiedUnlit, capture.copiedAtUnload, capture.droppedAtUnload, capture.forgotten, capture.waiting(),
 			capture.copyNs / copies / 1000L, capture.maxCopyNs / 1000L, String.format("%.1f", (double) capture.waitedFrames / copies),
 			workers.waitingBuilds(), buildNs.get() / builds / 1000L,
@@ -237,7 +237,8 @@ public final class Lod {
 			renderer.lastSections(), renderer.sectionCount(), renderer.lastDraws(), renderer.lastQuads(), renderer.quadCount(),
 			arena == null ? 0L : arena.bytesReserved() >> 20, arena == null ? 0L : arena.refused(),
 			gpu[1] == 0L ? 0L : gpu[0] / gpu[1] / 1000L, gpu[2] / 1000L, workerErrors.get(),
-			levelsNs.get() / builds / 1000L, LevelBuilder.THIN_TREES ? "thinned" : "solid", store.coarseBytes() / 1024L, renderer.levelsNow(), slowestMesh,
+			levelsNs.get() / builds / 1000L, LevelBuilder.THIN_TREES ? "thinned" : "solid", store.coarseBytes() / 1024L, renderer.levelsNow(),
+			renderer.capNow(), slowestMesh,
 			FIRST_MESHES, slowestLaterMesh);
 	}
 
@@ -353,7 +354,9 @@ public final class Lod {
 		if (bench.quads.count() > 0) {
 			range = arena.store(bench.quads);
 			if (range == null) {
-				// No room. The section keeps the mesh it had, if any.
+				// No room. The section keeps the mesh it had, if any, and the renderer asks for it again when there is room.
+				renderer.publish(new LodRenderer.MeshUpdate(
+					sectionKey, builtFor, stamp, null, null, 0, 0, 0, quarters, bench.quads.count(), true));
 				return;
 			}
 		}
@@ -378,7 +381,7 @@ public final class Lod {
 		meshedByLevel.incrementAndGet(level);
 		renderer.publish(new LodRenderer.MeshUpdate(
 			sectionKey, builtFor, stamp, range, bench.quads.runEnds(), bench.quads.minHeight(), bench.quads.maxHeight(),
-			bench.quads.seamMinHeight(), quarters));
+			bench.quads.seamMinHeight(), quarters, bench.quads.count(), false));
 	}
 
 	/** Asks again for the sections that could not be meshed earlier. Any thread. */
