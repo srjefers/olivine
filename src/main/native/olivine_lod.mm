@@ -504,6 +504,10 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
             if (slot != nullptr) {
                 slot->busy.store(false);
             }
+            // No pass will finish with the table made for it alone, so it stops counting here.
+            if (ownTableBytes != 0) {
+                context->bytesHeld.fetch_sub(ownTableBytes);
+            }
             return -6;
         }
         encoder.label = @"Olivine LOD";
