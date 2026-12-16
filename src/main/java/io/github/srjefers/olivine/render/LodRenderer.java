@@ -125,6 +125,8 @@ public final class LodRenderer implements MainPass.Drawer {
 		/** Quads counted in askedBytes while the mesh is asked for and has not come. */
 		int askedQuads;
 		long stamp;
+		/** The highest stamp of a mesh of this section that found no room; 0 when none did. */
+		long refusedStamp;
 		QuadArena.Range range;
 		/** Where each run of quads ends, counted from the start of the range. */
 		int[] runEnd;
@@ -718,6 +720,7 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.setWanted(node, true);
 				node.knownQuads = update.quads;
 				node.askedFrame = this.rankFrame;
+				node.refusedStamp = Math.max(node.refusedStamp, update.stamp);
 				this.refusedSeen++;
 				continue;
 			}
@@ -726,8 +729,13 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.retire(node.range);
 			}
 			node.dropped = false;
-			this.setWanted(node, false);
-			node.knownQuads = update.quads;
+			// A mesh that read the store before one that was refused lacks what that one saw: the section takes it,
+			// and is still asked for again. The refused mesh's size stays what having it would take.
+			boolean older = update.stamp < node.refusedStamp;
+			this.setWanted(node, older);
+			if (!older) {
+				node.knownQuads = update.quads;
+			}
 			node.meshed = true;
 			node.stamp = update.stamp;
 			node.range = update.range;
