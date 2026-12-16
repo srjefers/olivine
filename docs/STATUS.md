@@ -21,7 +21,15 @@ Rewritten at the end of every session; the rules are under "Sessions" in [PLAN.m
 A session takes the first item that is not yours. If an item of yours comes before it and is not done, the session says so and stops, unless the item says it is not in the way.
 
 1. Yours: read the judgement of phase 2 in [its results](results/phase-2.md#the-judgement-for-you), close the phase, and merge pull request 6. Not in the way: you said on 2026-12-16 that phase 3 goes on without waiting for it.
-2. Phase 3, session 1: region files and the I/O thread, until the horizon is back after a restart.
+2. Phase 3, session 1: region files and the I/O thread, until the horizon is back after a restart. On the branch `jefers/phase-3-persistence`, taken from phase 2's, since pull request 6 is not merged yet. The plan did not say these four things, which hold until you say otherwise:
+   - A level can be read from a region file without the finer ones. A whole circle of 4,096 blocks takes 2.7 GB of heap with every level, so the RAM cap of session 2 needs far land at its coarse levels alone.
+   - The files are in the game's folder, by save folder and dimension as DESIGN.md has it. A world deleted and made again under the same name does not show the old one's land.
+   - A file that is cut short, damaged or of another version costs its own land and never the game.
+   - A benchmark flight starts with an empty store unless it asks for a full one. Otherwise its figures stop comparing with the earlier ones.
+3. Phase 3, session 2: the RAM and disk caps and the loop, with the rows of "Open" given to it.
+   - As the plan has it, the loop does not put these caps to the test either: half of 512 MB of RAM is 256 MB and a flight's columns take 100 MB, and a flight's land is far from 1 GB on disk. It needs more land, or caps under what a flight holds.
+   - With land kept in files, a whole circle of 4,096 blocks can be filled by copying the archived land to other places. So a whole horizon can be measured and photographed for the first time.
+4. Phase 3, session 3: world and dimension change, with row 7 of "Open", and the judgement of the phase's exit criteria, one by one.
 
 The branch `jefers/phase-2-levels` was pushed on 2026-12-11 with sessions 1 and 2, on 2026-12-12 with sessions 3 to 5 and on 2026-12-17 with sessions 6, 6b and 7, and pull request 6 takes it into `develop`. The world as it was before session 4 is still in `run/bench/world-before-session-4`, 132 MB; a flight measures the same in the longer one, so it can go when you say. `develop` goes into `main` by a pull request of its own, opened when you ask.
 
