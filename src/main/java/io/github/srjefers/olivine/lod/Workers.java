@@ -30,6 +30,10 @@ import java.util.function.LongConsumer;
  * letting go of GPU memory under a lock that workers take. They go before
  * everything else, and forgetting the waiting work does not forget them.
  *
+ * <p>Loads put land read from the files into the store. They come after the
+ * builds and before the meshes. The I/O thread adds them and waits while
+ * many are waiting, so their queue stays short.
+ *
  * @param <B> a build job
  */
 public final class Workers<B> {
@@ -42,6 +46,8 @@ public final class Workers<B> {
 	/** No request made for later is due before this time; Long.MAX_VALUE when there is none. */
 	private final AtomicLong nextDue = new AtomicLong(Long.MAX_VALUE);
 	private final ConcurrentLinkedQueue<Runnable> chores = new ConcurrentLinkedQueue<>();
+	private final ConcurrentLinkedQueue<Runnable> loads = new ConcurrentLinkedQueue<>();
+	private final AtomicInteger loadCount = new AtomicInteger();
 	/** Meshes the render thread asked for, which a worker passes on to requestMesh. */
 	private final ConcurrentLinkedQueue<Long> asked = new ConcurrentLinkedQueue<>();
 	private final Semaphore work = new Semaphore(0);
@@ -87,6 +93,12 @@ public final class Workers<B> {
 							build.accept(job);
 							continue;
 						}
+						Runnable load = this.loads.poll();
+						if (load != null) {
+							this.loadCount.decrementAndGet();
+							load.run();
+							continue;
+						}
 						Long key = this.meshes.poll();
 						if (key != null) {
 							// Taken out before meshing, so a change that arrives meanwhile asks again.
@@ -125,6 +137,18 @@ public final class Workers<B> {
 
 	public int waitingMeshes() {
 		return this.meshQueued.size() + this.later.size();
+	}
+
+	/** Puts land read from the files into the store, after the builds. The I/O thread. */
+	public void addLoad(Runnable load) {
+		this.loadCount.incrementAndGet();
+		this.loads.add(load);
+		this.work.release();
+	}
+
+	/** Loads that wait for a worker. */
+	public int waitingLoads() {
+		return this.loadCount.get();
 	}
 
 	/** Runs a chore on a worker, before any other work. Any thread; takes no lock. */
@@ -178,10 +202,15 @@ public final class Workers<B> {
 		}
 	}
 
-	/** Forgets all waiting work. Work a thread has already begun still finishes. */
+	/**
+	 * Forgets the waiting loads and meshes. Work a thread has already begun
+	 * still finishes. The builds are kept: a chunk captured before a change
+	 * of world still goes to that world's files, and the build itself knows
+	 * that it does not go into the store.
+	 */
 	public void clear() {
-		while (this.builds.poll() != null) {
-			this.buildCount.decrementAndGet();
+		while (this.loads.poll() != null) {
+			this.loadCount.decrementAndGet();
 		}
 		while (this.meshes.poll() != null) {
 			// Each one is taken out of the set below.

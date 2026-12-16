@@ -10,6 +10,12 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
  * one level. At level 0 that is 4 x 4 chunks, and each level above doubles
  * the side, up to 64 x 64 chunks at level 4. Worker threads only: the render
  * thread never comes here, so it never waits for this lock.
+ *
+ * <p>Land comes from two places: the chunks captured in this play, and the
+ * files an earlier play left. A capture always replaces what the store
+ * holds of its chunk. What is read from the files only fills levels that
+ * are missing, and never a chunk captured in this play, whichever of the
+ * two arrives first.
  */
 public final class LodStore {
 	/** Chunks along one side of a section of level 0. */
@@ -19,7 +25,7 @@ public final class LodStore {
 	/** Chunks along one side of the largest grid {@link #sectionChunks} fills: a section of the last level and the ring around it. */
 	public static final int MAX_GRID = gridSide(ChunkColumns.LEVELS - 1);
 
-	private final Long2ObjectOpenHashMap<ChunkColumns> chunks = new Long2ObjectOpenHashMap<>();
+	private Long2ObjectOpenHashMap<ChunkColumns> chunks = new Long2ObjectOpenHashMap<>();
 	private long bytes;
 	private long coarseBytes;
 	private long spans;
@@ -71,6 +77,29 @@ public final class LodStore {
 		return true;
 	}
 
+	/**
+	 * Stores one level of a chunk read from the files. Returns false, and
+	 * stores nothing, when it was read for an older world or the chunk was
+	 * captured in this play.
+	 */
+	public synchronized boolean putLoaded(int level, int chunkX, int chunkZ, short[] start, long[] spans, long builtFor) {
+		if (builtFor != this.generation) {
+			return false;
+		}
+		long key = key(chunkX, chunkZ);
+		ChunkColumns old = this.chunks.get(key);
+		if (old != null && old.captured) {
+			return false;
+		}
+		ChunkColumns columns = old == null ? ChunkColumns.loaded(chunkX, chunkZ, level, start, spans) : old.withLevel(level, start, spans);
+		this.chunks.put(key, columns);
+		if (old != null) {
+			this.count(old, -1);
+		}
+		this.count(columns, 1);
+		return true;
+	}
+
 	private void count(ChunkColumns columns, int sign) {
 		long all = columns.bytes();
 		this.bytes += sign * all;
@@ -96,6 +125,10 @@ public final class LodStore {
 		for (int z = -1; z <= chunksAlong; z++) {
 			for (int x = -1; x <= chunksAlong; x++) {
 				ChunkColumns c = this.chunks.get(key(sectionX * chunksAlong + x, sectionZ * chunksAlong + z));
+				if (c != null && !c.has(level)) {
+					// Read from the files, and this level not yet.
+					c = null;
+				}
 				out[(z + 1) * side + (x + 1)] = c;
 				if (c != null && x >= 0 && x < chunksAlong && z >= 0 && z < chunksAlong) {
 					own++;
@@ -126,13 +159,19 @@ public final class LodStore {
 		return quarters;
 	}
 
-	/** Empties the store for a new world. */
-	public synchronized void clear(long newGeneration) {
-		this.chunks.clear();
+	/**
+	 * Empties the store for a new world. The old map is handed back whole and
+	 * nothing changes it after this; a debug switch writes it out to check
+	 * the files against it.
+	 */
+	public synchronized Long2ObjectOpenHashMap<ChunkColumns> clear(long newGeneration) {
+		Long2ObjectOpenHashMap<ChunkColumns> old = this.chunks;
+		this.chunks = new Long2ObjectOpenHashMap<>();
 		this.bytes = 0L;
 		this.coarseBytes = 0L;
 		this.spans = 0L;
 		this.generation = newGeneration;
+		return old;
 	}
 
 	public synchronized int chunkCount() {

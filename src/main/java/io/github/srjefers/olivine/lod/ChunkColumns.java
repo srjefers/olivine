@@ -5,6 +5,10 @@ package io.github.srjefers.olivine.lod;
  * 16 x 16 of them. Each level above has half as many along a side, down to
  * level 4, where one column stands for the whole chunk. A column is a short
  * list of spans from the top down. Immutable once built.
+ *
+ * <p>A chunk captured in this play has every level. A chunk read from the
+ * files has the levels read so far, since the files keep each level apart
+ * and the coarse ones are read first.
  */
 public final class ChunkColumns {
 	/** Columns along one side of a chunk at level 0. */
@@ -16,15 +20,45 @@ public final class ChunkColumns {
 
 	public final int chunkX;
 	public final int chunkZ;
-	/** For each level, the index of each column's first span, and one more entry for the end. A column's index is z * side + x. */
+	/** True when the chunk was captured in this play; false when its columns come from the files. */
+	public final boolean captured;
+	/** For each level, the index of each column's first span, and one more entry for the end; null for a level not read yet. A column's index is z * side + x. */
 	private final short[][] start;
 	private final long[][] spans;
 
 	public ChunkColumns(int chunkX, int chunkZ, short[][] start, long[][] spans) {
+		this(chunkX, chunkZ, start, spans, true);
+	}
+
+	private ChunkColumns(int chunkX, int chunkZ, short[][] start, long[][] spans, boolean captured) {
 		this.chunkX = chunkX;
 		this.chunkZ = chunkZ;
 		this.start = start;
 		this.spans = spans;
+		this.captured = captured;
+	}
+
+	/** A chunk read from the files, with one level so far. */
+	public static ChunkColumns loaded(int chunkX, int chunkZ, int level, short[] start, long[] spans) {
+		return new ChunkColumns(chunkX, chunkZ, new short[LEVELS][], new long[LEVELS][], false).withLevel(level, start, spans);
+	}
+
+	/** A copy of this chunk, read from the files, with one more level. */
+	public ChunkColumns withLevel(int level, short[] levelStart, long[] levelSpans) {
+		short[][] newStart = this.start.clone();
+		long[][] newSpans = this.spans.clone();
+		newStart[level] = levelStart;
+		newSpans[level] = levelSpans;
+		return new ChunkColumns(this.chunkX, this.chunkZ, newStart, newSpans, false);
+	}
+
+	/** Columns along one side of a chunk at a level. */
+	public static int side(int level) {
+		return SIZE >> level;
+	}
+
+	public boolean has(int level) {
+		return this.start[level] != null;
 	}
 
 	public int first(int level, int column) {
@@ -39,13 +73,23 @@ public final class ChunkColumns {
 		return this.spans[level][index];
 	}
 
-	public int spanCount(int level) {
-		return this.spans[level].length;
+	/** A level's start indices, as {@link #first} reads them; null for a level the chunk does not have. Not to be changed. */
+	public short[] levelStart(int level) {
+		return this.start[level];
 	}
 
-	/** Heap bytes this object holds at one level, array headers included. */
+	/** A level's spans; null for a level the chunk does not have. Not to be changed. */
+	public long[] levelSpans(int level) {
+		return this.spans[level];
+	}
+
+	public int spanCount(int level) {
+		return this.spans[level] == null ? 0 : this.spans[level].length;
+	}
+
+	/** Heap bytes this object holds at one level, array headers included; 0 for a level it does not have. */
 	public long bytes(int level) {
-		return 16L + 2L * this.start[level].length + 16L + 8L * this.spans[level].length;
+		return this.start[level] == null ? 0L : 16L + 2L * this.start[level].length + 16L + 8L * this.spans[level].length;
 	}
 
 	/** Heap bytes this object holds, object headers included. */
