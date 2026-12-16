@@ -316,6 +316,8 @@ public final class LodRenderer implements MainPass.Drawer {
 	private float drawUnderSquared = Float.POSITIVE_INFINITY;
 	/** Bytes of the meshes asked for that have not come yet. */
 	private long askedBytes;
+	/** Sections whose mesh was dropped or refused and has not come back yet. */
+	private int wantedNodes;
 	// What the last full ranking found: all the meshes held or wanted, those ranked under 1, and those under the mark.
 	private long rankedBytes;
 	private long nearBytes;
@@ -464,6 +466,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.askUnderSquared = Float.POSITIVE_INFINITY;
 		this.drawUnderSquared = Float.POSITIVE_INFINITY;
 		this.askedBytes = 0L;
+		this.wantedNodes = 0;
 		this.quadsHeld = 0L;
 		this.sectionsHeld = 0;
 		Arrays.fill(this.heldSections, 0);
@@ -712,7 +715,7 @@ public final class LodRenderer implements MainPass.Drawer {
 			}
 			if (update.refused) {
 				// No room for it. The section keeps what it had, and the mesh is asked for again when there is room.
-				node.wanted = true;
+				this.setWanted(node, true);
 				node.knownQuads = update.quads;
 				node.askedFrame = this.rankFrame;
 				this.refusedSeen++;
@@ -723,7 +726,7 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.retire(node.range);
 			}
 			node.dropped = false;
-			node.wanted = false;
+			this.setWanted(node, false);
 			node.knownQuads = update.quads;
 			node.meshed = true;
 			node.stamp = update.stamp;
@@ -797,6 +800,13 @@ public final class LodRenderer implements MainPass.Drawer {
 		return parent != null && parent.meshed && (parent.quarters >> ((node.z & 1) << 1 | node.x & 1) & 1) != 0;
 	}
 
+	private void setWanted(Node node, boolean wanted) {
+		if (node.wanted != wanted) {
+			node.wanted = wanted;
+			this.wantedNodes += wanted ? 1 : -1;
+		}
+	}
+
 	private void drop(Node node, boolean neverDrawn) {
 		this.count(node, -1);
 		node.knownQuads = node.range.count();
@@ -807,7 +817,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		}
 		node.range = null;
 		node.dropped = true;
-		node.wanted = true;
+		this.setWanted(node, true);
 		this.dropped++;
 	}
 
@@ -823,6 +833,12 @@ public final class LodRenderer implements MainPass.Drawer {
 			return;
 		}
 		this.rankFrame++;
+		if (this.sweepAt == 0 && Float.isInfinite(this.dropFromSquared) && this.wantedNodes == 0
+			&& a.quadsInUse() * QuadList.BYTES < QuadArena.MESH_BUDGET / 2) {
+			// Everything fits with room to spare and nothing is missing, so there is nothing to rank for. The meshes
+			// grow by a few MB a second at most: a ranking starts again long before they could reach the budget.
+			return;
+		}
 		int slice = Math.max(SWEEP_LEAST, (n + SWEEP_FRAMES - 1) / SWEEP_FRAMES);
 		long room = QuadArena.MESH_BUDGET - a.quadsInUse() * QuadList.BYTES - this.askedBytes;
 		for (int i = 0; i < slice && this.sweepAt < n; i++) {
