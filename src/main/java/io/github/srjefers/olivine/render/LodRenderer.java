@@ -28,6 +28,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.OptionsRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
@@ -208,8 +209,13 @@ public final class LodRenderer implements MainPass.Drawer {
 	private static final boolean WALK_ALL = Boolean.getBoolean("olivine.debug.walkAll");
 	/** A section's runs join into this many draw records at most. */
 	private static final int MAX_RECORDS = 5;
+	/** While no world is drawn, the GPU memory left is looked at once in this many frames. */
+	private static final int RELEASE_EVERY_FRAMES = 60;
 
 	private final Runnable onReady;
+	/** Runs a chore on a worker thread. */
+	private final Consumer<Runnable> chores;
+	private long framesWithoutWorld;
 
 	// Set up once, on first use.
 	private boolean setupTried;
@@ -301,9 +307,13 @@ public final class LodRenderer implements MainPass.Drawer {
 	private final long[] recordedLevelSections = new long[ChunkColumns.LEVELS];
 	private final long[] recordedLevelQuads = new long[ChunkColumns.LEVELS];
 
-	/** @param onReady runs once, on some thread, when meshes can be stored */
-	public LodRenderer(Runnable onReady) {
+	/**
+	 * @param onReady runs once, on some thread, when meshes can be stored
+	 * @param chores runs a chore on a worker thread, without taking a lock
+	 */
+	public LodRenderer(Runnable onReady, Consumer<Runnable> chores) {
 		this.onReady = onReady;
+		this.chores = chores;
 		BenchDriver.metalBytes = () -> this.export == null ? -1L : MetalNative.deviceAllocatedBytes(this.export.mtlDevice);
 		BenchDriver.lodGpuNsByFrame = () -> {
 			long ctx = this.context;
@@ -491,6 +501,47 @@ public final class LodRenderer implements MainPass.Drawer {
 			}
 			FrameHooks.addLodCpuNs(System.nanoTime() - start);
 		}
+	}
+
+	/**
+	 * Once a frame on the render thread, after the frame, whether a world is drawn or not. Without a world nothing
+	 * calls beforeMainPass, so this hands back the ranges the GPU has finished with and the meshes that came for
+	 * a world that is gone. Once all of them are back it lets go of the draw tables, and has a worker let go of the
+	 * blocks: the arena's lock is one the render thread never takes.
+	 */
+	public void afterFrame(boolean worldDrawn) {
+		long ctx = this.context;
+		QuadArena a = this.arena;
+		if (worldDrawn || ctx == 0L || a == null) {
+			this.framesWithoutWorld = 0L;
+			return;
+		}
+		this.takeArrived();
+		this.freeRetired(ctx);
+		if (this.framesWithoutWorld++ % RELEASE_EVERY_FRAMES != 0L || !this.retired.isEmpty()) {
+			return;
+		}
+		long tables = LodNative.releaseTables(ctx);
+		if (tables > 0L) {
+			Olivine.LOG.info("LOD draw tables let go of: {} KB", tables >> 10);
+		}
+		if (a.blockCount() > 0 && a.quadsInUse() == 0L) {
+			long device = this.export.mtlDevice;
+			this.chores.accept(() -> {
+				int blocks = a.blockCount();
+				long released = a.releaseIfUnused();
+				if (released > 0L) {
+					Olivine.LOG.info("LOD memory let go of: {} blocks, {} MB; the LOD holds {} KB, the device {} MB",
+						blocks, released >> 20, LodNative.bytesHeld(ctx) >> 10, MetalNative.deviceAllocatedBytes(device) >> 20);
+				}
+			});
+		}
+	}
+
+	/** Bytes of the Metal buffers the LOD holds: blocks, index buffer and draw tables; -1 before they can be made. */
+	public long bytesHeld() {
+		long ctx = this.context;
+		return ctx == 0L ? -1L : LodNative.bytesHeld(ctx);
 	}
 
 	/** Takes the meshes that workers finished since the last frame. */

@@ -159,8 +159,8 @@ struct DrawRecord {
 // lies between. Bits 4 to 7 hold the section's level, which only the shader reads.
 const int32_t kDrawClipped = 1;
 
-// Blocks of quad memory at most.
-const int kMaxBlocks = 64;
+// Blocks of quad memory at most: 8 GB in blocks of 8 MB. The cap the Java side sets is lower.
+const int kMaxBlocks = 1024;
 // Quads per indexed draw at most: their four corners each must fit in 16-bit indices.
 const int kQuadsPerDraw = 16384;
 // Draw tables in flight at most; a frame that finds none free gets one of its own.
@@ -183,11 +183,17 @@ struct LodContext {
     MTLPixelFormat depthFormat = MTLPixelFormatInvalid;
 
     // Written by one worker at a time, read by the render thread. A block is
-    // stored before the count that makes it visible is raised.
+    // stored before the count that makes it visible is raised. The render
+    // thread only reads a block that holds a mesh it draws, and blocks are
+    // released only when none does, so a slot is never read while it is written.
     id<MTLBuffer> blocks[kMaxBlocks];
     std::atomic<int32_t> blockCount{0};
 
     TableSlot tables[kTableSlots];
+
+    // Bytes of every Metal buffer made here that is still held: the blocks,
+    // the index buffer and the draw tables, as Metal sizes them.
+    std::atomic<int64_t> bytesHeld{0};
 
     // GPU time of the pass drawn for each recorded frame, in nanoseconds; -1 until known.
     std::unique_ptr<std::atomic<int64_t>[]> gpuNs;
@@ -295,6 +301,7 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_create(
             return handle;
         }
         context->indices.label = @"Olivine quad indices";
+        context->bytesHeld.fetch_add(static_cast<int64_t>(context->indices.allocatedSize));
         uint16_t* index = static_cast<uint16_t*>(context->indices.contents);
         for (int quad = 0; quad < kQuadsPerDraw; quad++) {
             const uint16_t first = static_cast<uint16_t>(quad * 4);
@@ -318,16 +325,14 @@ JNIEXPORT jstring JNICALL Java_io_github_srjefers_olivine_metal_LodNative_error(
     return env->NewStringUTF(context->error.c_str());
 }
 
-// Adds one block of quad memory in shared storage. Returns its index, or -1.
-// Callers take turns: the Java side makes one block at a time.
-JNIEXPORT jint JNICALL Java_io_github_srjefers_olivine_metal_LodNative_newBlock(JNIEnv*, jclass, jlong handle, jint bytes) {
+// Makes the block of quad memory at an index, in shared storage. Returns its
+// size in bytes, or -1. The Java side picks the index and makes one block at a
+// time, so both sides always agree on which blocks exist.
+JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_newBlock(
+    JNIEnv*, jclass, jlong handle, jint index, jint bytes) {
     @autoreleasepool {
         LodContext* context = contextOf(handle);
-        if (context == nullptr || bytes <= 0) {
-            return -1;
-        }
-        const int32_t index = context->blockCount.load();
-        if (index >= kMaxBlocks) {
+        if (context == nullptr || bytes <= 0 || index < 0 || index >= kMaxBlocks || context->blocks[index] != nil) {
             return -1;
         }
         id<MTLBuffer> buffer = [context->device newBufferWithLength:static_cast<NSUInteger>(bytes)
@@ -337,15 +342,66 @@ JNIEXPORT jint JNICALL Java_io_github_srjefers_olivine_metal_LodNative_newBlock(
         }
         buffer.label = [NSString stringWithFormat:@"Olivine quads %d", index];
         context->blocks[index] = buffer;
-        context->blockCount.store(index + 1);
-        return index;
+        context->bytesHeld.fetch_add(static_cast<int64_t>(buffer.allocatedSize));
+        if (context->blockCount.load() < index + 1) {
+            context->blockCount.store(index + 1);
+        }
+        return static_cast<jlong>(buffer.allocatedSize);
     }
+}
+
+// Lets go of the first `count` blocks. Returns the bytes they held. The Java
+// side calls it only when no mesh is left in them, so neither the render thread
+// nor a worker uses them any more. A pass still on the GPU keeps what it reads
+// alive by itself: its command buffer holds strong references to its buffers.
+JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_releaseBlocks(JNIEnv*, jclass, jlong handle, jint count) {
+    LodContext* context = contextOf(handle);
+    if (context == nullptr) {
+        return 0;
+    }
+    int64_t released = 0;
+    for (int32_t i = 0; i < count && i < kMaxBlocks; i++) {
+        if (context->blocks[i] != nil) {
+            released += static_cast<int64_t>(context->blocks[i].allocatedSize);
+            context->blocks[i] = nil;
+        }
+    }
+    context->blockCount.store(0);
+    context->bytesHeld.fetch_sub(released);
+    return static_cast<jlong>(released);
+}
+
+// Lets go of the draw tables that no pass is using. Render thread only, like
+// drawPass, the only other code that touches a table. Returns the bytes released.
+JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_releaseTables(JNIEnv*, jclass, jlong handle) {
+    LodContext* context = contextOf(handle);
+    if (context == nullptr) {
+        return 0;
+    }
+    int64_t released = 0;
+    for (int i = 0; i < kTableSlots; i++) {
+        TableSlot& slot = context->tables[i];
+        bool expected = false;
+        if (slot.buffer != nil && slot.busy.compare_exchange_strong(expected, true)) {
+            released += static_cast<int64_t>(slot.buffer.allocatedSize);
+            slot.buffer = nil;
+            slot.busy.store(false);
+        }
+    }
+    context->bytesHeld.fetch_sub(released);
+    return static_cast<jlong>(released);
+}
+
+// Bytes of the Metal buffers the LOD holds: blocks, index buffer and draw tables.
+JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_bytesHeld(JNIEnv*, jclass, jlong handle) {
+    LodContext* context = contextOf(handle);
+    return context == nullptr ? 0 : static_cast<jlong>(context->bytesHeld.load());
 }
 
 // The memory of a block, for the workers to write quads into.
 JNIEXPORT jobject JNICALL Java_io_github_srjefers_olivine_metal_LodNative_blockMemory(JNIEnv* env, jclass, jlong handle, jint index) {
     LodContext* context = contextOf(handle);
-    if (context == nullptr || index < 0 || index >= context->blockCount.load()) {
+    if (context == nullptr || index < 0 || index >= kMaxBlocks || context->blocks[index] == nil) {
         return nullptr;
     }
     id<MTLBuffer> buffer = context->blocks[index];
@@ -395,6 +451,8 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
             }
         }
         id<MTLBuffer> table = slot != nullptr ? slot->buffer : nil;
+        // A table made for this pass alone is counted until the pass has finished with it.
+        int64_t ownTableBytes = 0;
         if (table == nil || table.length < tableBytes) {
             const NSUInteger length = tableBytes < 16384 ? 16384 : tableBytes * 2;
             table = [context->device newBufferWithLength:length options:MTLResourceStorageModeShared];
@@ -405,8 +463,14 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
                 return -5;
             }
             table.label = @"Olivine draw table";
+            context->bytesHeld.fetch_add(static_cast<int64_t>(table.allocatedSize));
             if (slot != nullptr) {
+                if (slot->buffer != nil) {
+                    context->bytesHeld.fetch_sub(static_cast<int64_t>(slot->buffer.allocatedSize));
+                }
                 slot->buffer = table;
+            } else {
+                ownTableBytes = static_cast<int64_t>(table.allocatedSize);
             }
         }
         memcpy(table.contents, draws, tableBytes);
@@ -442,10 +506,12 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
 
         const int32_t blockCount = context->blockCount.load();
         int32_t boundBlock = -1;
+        // A draw whose block is gone is skipped; the Java side never lists one.
         int32_t boundClipped = -1;
         for (jint i = 0; i < drawCount; i++) {
             const DrawRecord& draw = draws[i];
-            if (draw.block < 0 || draw.block >= blockCount || draw.quadCount <= 0 || draw.firstQuad < 0) {
+            if (draw.block < 0 || draw.block >= blockCount || draw.quadCount <= 0 || draw.firstQuad < 0
+                || context->blocks[draw.block] == nil) {
                 continue;
             }
             const int32_t isClipped = (draw.flags & kDrawClipped) != 0 ? 1 : 0;
@@ -503,6 +569,9 @@ JNIEXPORT jlong JNICALL Java_io_github_srjefers_olivine_metal_LodNative_drawPass
             }
             if (slot != nullptr) {
                 slot->busy.store(false);
+            }
+            if (ownTableBytes != 0) {
+                context->bytesHeld.fetch_sub(ownTableBytes);
             }
         }];
         [commandBuffer commit];

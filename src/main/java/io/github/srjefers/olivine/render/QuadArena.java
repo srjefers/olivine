@@ -21,6 +21,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>There is a fixed limit and nothing is thrown out to make room yet: when
  * the arena is full, new meshes are refused. The limit and what to drop
  * first belong to the next phase.
+ *
+ * <p>Once every range has been handed back, as when a world is left, a worker
+ * can let go of the buffers themselves, and the arena starts again from none.
  */
 public final class QuadArena {
 	/** Quads per block: 8 MB. A section's mesh must fit in one block. */
@@ -28,8 +31,12 @@ public final class QuadArena {
 	/** 256 MB in all. */
 	public static final int MAX_BLOCKS = 32;
 
-	/** A run of quads in one block. */
-	public record Range(int block, int first, int count) { }
+	/**
+	 * A run of quads in one block.
+	 *
+	 * @param epoch how many times the arena had let go of its blocks when the range was handed out
+	 */
+	public record Range(int epoch, int block, int first, int count) { }
 
 	private final long context;
 	private final IntBuffer[] memory = new IntBuffer[MAX_BLOCKS];
@@ -42,6 +49,10 @@ public final class QuadArena {
 	private final ConcurrentLinkedQueue<Range> handedBack = new ConcurrentLinkedQueue<>();
 	private final AtomicLong quadsInUse = new AtomicLong();
 	private final AtomicLong refused = new AtomicLong();
+	/** How many times the blocks were let go of. A range of an earlier epoch belongs to blocks that are gone. */
+	private int epoch;
+	private volatile long releasedBytes;
+	private volatile int releases;
 
 	public QuadArena(long context) {
 		this.context = context;
@@ -55,9 +66,7 @@ public final class QuadArena {
 			this.refused.incrementAndGet();
 			return null;
 		}
-		for (Range range = this.handedBack.poll(); range != null; range = this.handedBack.poll()) {
-			this.release(range);
-		}
+		this.takeBack();
 		Range range = this.take(count);
 		if (range == null) {
 			this.refused.incrementAndGet();
@@ -72,9 +81,43 @@ public final class QuadArena {
 	/** Hands a range back. Any thread; takes no lock. The caller makes sure the GPU has finished with it. */
 	public void free(Range range) {
 		if (range != null) {
-			this.quadsInUse.addAndGet(-range.count);
+			// Queued before it stops counting as in use: whoever sees nothing in use finds every range in the queue.
 			this.handedBack.add(range);
+			this.quadsInUse.addAndGet(-range.count);
 		}
+	}
+
+	private void takeBack() {
+		for (Range range = this.handedBack.poll(); range != null; range = this.handedBack.poll()) {
+			if (range.epoch == this.epoch) {
+				this.release(range);
+			}
+		}
+	}
+
+	/**
+	 * Lets go of every block once no range is in use, and returns the bytes let go of; 0 when a range is
+	 * still in use or there is no block. Workers only: it takes the lock.
+	 */
+	public synchronized long releaseIfUnused() {
+		ThreadRules.offRenderThread("letting go of the LOD's GPU memory");
+		if (this.quadsInUse.get() != 0L || this.blocks == 0) {
+			return 0L;
+		}
+		// Nothing is in use, so every range handed out has been handed back, and the queue holds them all.
+		this.handedBack.clear();
+		for (int b = 0; b < this.blocks; b++) {
+			this.memory[b] = null;
+		}
+		long released = LodNative.releaseBlocks(this.context, this.blocks);
+		this.free.clear();
+		java.util.Arrays.fill(this.freeRuns, 0);
+		this.blocks = 0;
+		this.blocksMade = 0;
+		this.epoch++;
+		this.releases++;
+		this.releasedBytes += released;
+		return released;
 	}
 
 	private Range take(int count) {
@@ -91,15 +134,15 @@ public final class QuadArena {
 						runs[i * 2] = first + count;
 						runs[i * 2 + 1] = length - count;
 					}
-					return new Range(b, first, count);
+					return new Range(this.epoch, b, first, count);
 				}
 			}
 		}
 		if (this.blocks == MAX_BLOCKS) {
 			return null;
 		}
-		int index = LodNative.newBlock(this.context, BLOCK_QUADS * QuadList.BYTES);
-		if (index != this.blocks) {
+		int index = this.blocks;
+		if (LodNative.newBlock(this.context, index, BLOCK_QUADS * QuadList.BYTES) <= 0L) {
 			return null;
 		}
 		this.memory[index] = LodNative.blockMemory(this.context, index).order(ByteOrder.nativeOrder()).asIntBuffer();
@@ -110,7 +153,7 @@ public final class QuadArena {
 		this.freeRuns[index] = count < BLOCK_QUADS ? 1 : 0;
 		this.blocks++;
 		this.blocksMade = this.blocks;
-		return new Range(index, 0, count);
+		return new Range(this.epoch, index, 0, count);
 	}
 
 	/** Puts a range back on its block's free list and joins it with free neighbours. */
@@ -156,5 +199,19 @@ public final class QuadArena {
 
 	public long bytesReserved() {
 		return (long) this.blocksMade * BLOCK_QUADS * QuadList.BYTES;
+	}
+
+	/** Blocks held now. Any thread. */
+	public int blockCount() {
+		return this.blocksMade;
+	}
+
+	/** How many times, and how many bytes, the blocks were let go of. */
+	public int releases() {
+		return this.releases;
+	}
+
+	public long releasedBytes() {
+		return this.releasedBytes;
 	}
 }

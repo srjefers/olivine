@@ -34,8 +34,20 @@ public final class LodNative {
 	/** The context's last error, or null. */
 	public static native String error(long context);
 
-	/** Adds a block of quad memory. Returns its index, or -1. One caller at a time. */
-	public static native int newBlock(long context, int bytes);
+	/** Makes the block of quad memory at an index. Returns its size in bytes, or -1. One caller at a time. */
+	public static native long newBlock(long context, int index, int bytes);
+
+	/**
+	 * Lets go of the first {@code count} blocks and returns the bytes they held. Only once no mesh is
+	 * left in them; a pass still on the GPU keeps what it reads alive by itself.
+	 */
+	public static native long releaseBlocks(long context, int count);
+
+	/** Lets go of the draw tables no pass is using and returns their bytes. Render thread only. */
+	public static native long releaseTables(long context);
+
+	/** Bytes of the Metal buffers the LOD holds: the blocks, the index buffer and the draw tables. */
+	public static native long bytesHeld(long context);
 
 	/** The memory of a block, to write quads into. */
 	public static native ByteBuffer blockMemory(long context, int index);

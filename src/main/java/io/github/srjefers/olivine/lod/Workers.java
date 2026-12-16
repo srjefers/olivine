@@ -22,7 +22,13 @@ import java.util.function.LongConsumer;
  *
  * <p>The render thread only adds work. Adding takes no lock a worker can
  * hold: the queues are lock-free and the semaphore is released, never
- * acquired, by the render thread.
+ * acquired, by the render thread. A mesh the render thread asks for goes
+ * through a queue of its own, which a worker empties into the mesh requests:
+ * the set that merges them takes a lock while it changes.
+ *
+ * <p>Chores are small jobs that must not run on the render thread, such as
+ * letting go of GPU memory under a lock that workers take. They go before
+ * everything else, and forgetting the waiting work does not forget them.
  *
  * @param <B> a build job
  */
@@ -35,6 +41,9 @@ public final class Workers<B> {
 	private final ConcurrentHashMap<Long, Long> later = new ConcurrentHashMap<>();
 	/** No request made for later is due before this time; Long.MAX_VALUE when there is none. */
 	private final AtomicLong nextDue = new AtomicLong(Long.MAX_VALUE);
+	private final ConcurrentLinkedQueue<Runnable> chores = new ConcurrentLinkedQueue<>();
+	/** Meshes the render thread asked for, which a worker passes on to requestMesh. */
+	private final ConcurrentLinkedQueue<Long> asked = new ConcurrentLinkedQueue<>();
 	private final Semaphore work = new Semaphore(0);
 	private final Thread[] threads;
 	private volatile boolean running = true;
@@ -62,6 +71,14 @@ public final class Workers<B> {
 						}
 						this.takeDue();
 						if (!woken) {
+							continue;
+						}
+						for (Long key = this.asked.poll(); key != null; key = this.asked.poll()) {
+							this.requestMesh(key);
+						}
+						Runnable chore = this.chores.poll();
+						if (chore != null) {
+							chore.run();
 							continue;
 						}
 						B job = this.builds.poll();
@@ -110,6 +127,19 @@ public final class Workers<B> {
 		return this.meshQueued.size() + this.later.size();
 	}
 
+	/** Runs a chore on a worker, before any other work. Any thread; takes no lock. */
+	public void addChore(Runnable chore) {
+		this.chores.add(chore);
+		this.work.release();
+	}
+
+	/** Asks for a section's mesh from the render thread: takes no lock. */
+	public void requestMeshFromRenderThread(long sectionKey) {
+		this.asked.add(sectionKey);
+		this.work.release();
+	}
+
+	/** Workers, and threads other than the render thread: the set that merges requests can take a lock. */
 	public void requestMesh(long sectionKey) {
 		if (this.meshQueued.add(sectionKey)) {
 			this.meshes.add(sectionKey);
@@ -156,6 +186,7 @@ public final class Workers<B> {
 		while (this.meshes.poll() != null) {
 			// Each one is taken out of the set below.
 		}
+		this.asked.clear();
 		this.meshQueued.clear();
 		this.later.clear();
 	}

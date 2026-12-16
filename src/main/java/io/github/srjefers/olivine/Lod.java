@@ -116,7 +116,7 @@ public final class Lod {
 		}
 		workers = new Workers<>(WORKERS, Lod::workerStarted, Lod::build, Lod::mesh, Lod::workerFailed);
 		capture = new ChunkCapture(workers::addBuild, () -> workers.waitingBuilds() < MAX_WAITING_BUILDS);
-		renderer = new LodRenderer(Lod::unpark);
+		renderer = new LodRenderer(Lod::unpark, workers::addChore);
 		BenchDriver.rendererInfo = () -> {
 			Map<String, String> info = renderer.describe();
 			info.put("lod_work", describe());
@@ -202,6 +202,8 @@ public final class Lod {
 			// The level went away or was replaced without an event reaching us, or the renderer gave up.
 			enter(current);
 		}
+		// Without a world the renderer gives its GPU memory back.
+		renderer.afterFrame(level != null);
 		if (level == null) {
 			return;
 		}
