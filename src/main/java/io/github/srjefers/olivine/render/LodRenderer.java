@@ -735,13 +735,19 @@ public final class LodRenderer implements MainPass.Drawer {
 	// ---- the cap -----------------------------------------------------------
 
 	/**
-	 * A section's rank, squared: its nearest point's distance across the ground, over the distance out to which its
-	 * level is drawn. Under 1 the camera wants the section here, or a finer one under it.
+	 * A section's rank, squared: the distance across the ground to the nearest point of the section above it, over
+	 * the distance out to which the section's own level is drawn. Under 1 the walk splits the section above, and so
+	 * draws this one or finer ones. The four sections under one share a rank, so the cap keeps or drops them
+	 * together, as the walk draws them only all together: were one of them dropped alone, the section above would be
+	 * drawn whole in its place, the other three would be held for nothing, and the border with the land beside it
+	 * would be seen from the coarser side. Doing so, the cap draws as a shorter level distance would, the same at
+	 * every level. A section of the top level is ranked by its own square.
 	 */
 	private float rankSquared(Node node) {
-		int size = LodStore.SECTION_SIZE << node.level;
-		float x0 = (float) ((double) node.x * size - this.cameraX);
-		float z0 = (float) ((double) node.z * size - this.cameraZ);
+		Node square = node.parent != null ? node.parent : node;
+		int size = LodStore.SECTION_SIZE << square.level;
+		float x0 = (float) ((double) square.x * size - this.cameraX);
+		float z0 = (float) ((double) square.z * size - this.cameraZ);
 		float nearX = x0 > 0.0F ? x0 : x0 + size < 0.0F ? -(x0 + size) : 0.0F;
 		float nearZ = z0 > 0.0F ? z0 : z0 + size < 0.0F ? -(z0 + size) : 0.0F;
 		float reach = (float) LEVEL_DISTANCE * (1 << node.level);
@@ -811,7 +817,13 @@ public final class LodRenderer implements MainPass.Drawer {
 				node.askedQuads = 0;
 			}
 			if (node.range != null && rank >= this.dropFromSquared && droppable(node)) {
-				this.drop(node, false);
+				// The three beside it share its rank: they go now too, so that the section above is not drawn
+				// whole in their place for the rest of the round with them still held.
+				for (Node sibling : node.parent.children) {
+					if (sibling != null && sibling.range != null && droppable(sibling)) {
+						this.drop(sibling, false);
+					}
+				}
 			}
 			if (node.wanted && node.askedQuads == 0 && rank < this.askUnderSquared
 				&& (node.askedFrame == 0L || this.rankFrame - node.askedFrame >= RETRY_FRAMES)) {
