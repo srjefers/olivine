@@ -880,7 +880,7 @@ The logs and raw files are in `run/bench/results/`, and the pictures with a page
 
 ## Session 6b, 2026-12-16: the review's findings A to D
 
-**Where it stands.** The review of session 6's code found four faults, A to D. All four are real, and each is fixed in a commit of its own, checked by the review's programs before and after the fix and then in the game. Four more findings, E to H, are written in STATUS.md under "Open", each with the session that takes it. The 30-minute loop has not been flown yet. The tool summarised the conversation after the checks in the game, so the session wrote this and stopped, which is also where its first stop was planned. The loop is flown on this code.
+**Where it stands.** The review of session 6's code found four faults, A to D. All four are real, and each is fixed in a commit of its own. A, B and D were checked by the review's programs before and after the fix, B and D in the game after it as well, and C by reading the code. Four more findings, E to H, are written in STATUS.md under "Open", each with the session that takes it. The 30-minute loop has not been flown yet. The tool summarised the conversation after the checks in the game, so the session wrote this and stopped, which is also where its first stop was planned. The loop is flown on this code.
 
 The work is six commits on the branch `jefers/phase-2-levels`, after `4b819f1`. Each builds.
 
