@@ -64,9 +64,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	 * @param hud whether the HUD is shown here, and with it the hand of a player who is not a spectator
 	 * @param passing whether SHOTS only passes through: it goes on as soon as the chunks here are loaded and the LOD has copied them
 	 * @param leave whether the world is left here for the title screen, for LEAVE_TICKS, and then opened again
+	 * @param holdTicks how long the camera stands here once the chunks have settled, writing the LOD's state every 5 s; 0 for the usual wait
 	 * @param commands run on the server once the chunks here have settled
 	 */
-	record Stop(String name, Route.Pose pose, boolean shot, boolean use, boolean hud, boolean passing, boolean leave, String... commands) {
+	record Stop(String name, Route.Pose pose, boolean shot, boolean use, boolean hud, boolean passing, boolean leave, int holdTicks,
+		String... commands) {
 		Stop(String name, Route.Pose pose) {
 			this(name, pose, true);
 		}
@@ -76,22 +78,27 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 
 		Stop(String name, Route.Pose pose, boolean shot, boolean use, String... commands) {
-			this(name, pose, shot, use, false, false, false, commands);
+			this(name, pose, shot, use, false, false, false, 0, commands);
 		}
 
 		/** The same stop with the HUD shown. */
 		Stop withHud() {
-			return new Stop(this.name, this.pose, this.shot, this.use, true, this.passing, this.leave, this.commands);
+			return new Stop(this.name, this.pose, this.shot, this.use, true, this.passing, this.leave, this.holdTicks, this.commands);
 		}
 
 		/** A stop on the way to somewhere else: no picture, no commands, and no wait beyond the chunks. */
 		static Stop passing(String name, Route.Pose pose) {
-			return new Stop(name, pose, false, false, false, true, false);
+			return new Stop(name, pose, false, false, false, true, false, 0);
 		}
 
 		/** A stop at which the world is left for the title screen, and opened again after LEAVE_TICKS. */
 		static Stop leaving(String name, Route.Pose pose) {
-			return new Stop(name, pose, false, false, false, false, true);
+			return new Stop(name, pose, false, false, false, false, true, 0);
+		}
+
+		/** A stop at which the camera stands still for a while, with no picture. */
+		static Stop standing(String name, Route.Pose pose, int seconds) {
+			return new Stop(name, pose, false, false, false, false, false, seconds * 20);
 		}
 	}
 
@@ -511,8 +518,13 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 				this.runServerCommands(mc, stop.commands());
 			}
 		}
+		if (stop.holdTicks() > 0 && this.afterSettleTicks % 100 == 0) {
+			Olivine.LOG.info("Standing still at {} for {} s", stop.name(), this.afterSettleTicks / 20);
+			lodLog.run();
+		}
 		if (!stop.shot()) {
-			if (this.afterSettleTicks >= (stop.commands().length > 0 ? COMMAND_WAIT_TICKS : stop.passing() ? 1 : 20)) {
+			int wait = stop.commands().length > 0 ? COMMAND_WAIT_TICKS : stop.passing() ? 1 : 20;
+			if (this.afterSettleTicks >= Math.max(wait, stop.holdTicks())) {
 				this.stopIndex++;
 				this.startStop(mc);
 			}

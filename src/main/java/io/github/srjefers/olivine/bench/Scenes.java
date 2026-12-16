@@ -26,6 +26,7 @@ final class Scenes {
 			case "strip" -> strip();
 			case "stripzoom" -> stripZoom();
 			case "leave" -> leave();
+			case "still" -> still();
 			default -> List.of();
 		};
 	}
@@ -143,6 +144,19 @@ final class Scenes {
 		return List.of(
 			new BenchDriver.Stop("before", Route.at(0), true),
 			BenchDriver.Stop.leaving("leave", Route.at(0)),
+			new BenchDriver.Stop("after", Route.at(0), true));
+	}
+
+	/**
+	 * A picture at the route's start, two minutes standing there, and the
+	 * same picture again. With a small VRAM cap the counts written while the
+	 * camera stands show whether meshes are dropped and asked for again
+	 * without end. Played after the lap, so the whole route is held.
+	 */
+	private static List<BenchDriver.Stop> still() {
+		return List.of(
+			new BenchDriver.Stop("view", Route.at(0), true),
+			BenchDriver.Stop.standing("still", Route.at(0), 120),
 			new BenchDriver.Stop("after", Route.at(0), true));
 	}
 
