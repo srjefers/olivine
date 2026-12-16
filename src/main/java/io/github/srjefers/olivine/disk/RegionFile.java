@@ -43,7 +43,7 @@ import net.jpountz.lz4.LZ4SafeDecompressor;
  * cut short, by a crash or a full disk, leaves the entry on the old block.
  * An entry that was itself torn, which only a crash of the system could
  * do, fails its CRC, and costs that section alone. When the unused bytes
- * outweigh the used ones, the file is copied without them to a new file,
+ * reach half the used ones, the file is copied without them to a new file,
  * which then takes the old one's name in one step.
  *
  * <p>One thread only: the I/O thread. No game class is used here.
@@ -55,11 +55,16 @@ public final class RegionFile implements Closeable {
 	public static final int SECTIONS = ALONG * ALONG;
 	private static final int FIXED = 32;
 	public static final int HEADER = FIXED + SECTIONS * 16;
-	/** A file is copied without its unused bytes once they reach this and outweigh the used ones. */
+	/** A file is copied without its unused bytes once they reach this and half the used ones. */
 	private static final long COMPACT_FROM = 1L << 20;
 
 	private static final LZ4Factory LZ4 = LZ4Factory.safeInstance();
-	private static final LZ4Compressor COMPRESSOR = LZ4.fastCompressor();
+	/**
+	 * LZ4's slower compressor, at level 5 of its 17: on the benchmark's land
+	 * its blocks are 38% smaller than the fast one's, for 2.7 ms a section
+	 * on the I/O thread instead of 0.3. Any LZ4 reader reads them.
+	 */
+	private static final LZ4Compressor COMPRESSOR = LZ4.highCompressor(5);
 	private static final LZ4SafeDecompressor DECOMPRESSOR = LZ4.safeDecompressor();
 
 	/** Runs between writing a section and pointing its entry at it; a debug switch makes it wait, to kill the game there. */
@@ -272,7 +277,7 @@ public final class RegionFile implements Closeable {
 		this.raw[index] = section.length;
 		this.crc[index] = (int) check.getValue();
 		this.used += length;
-		if (this.size - HEADER - this.used > Math.max(this.used, COMPACT_FROM)) {
+		if (this.size - HEADER - this.used > Math.max(this.used / 2, COMPACT_FROM)) {
 			this.compact();
 		}
 		return this.size - before;
@@ -337,6 +342,7 @@ public final class RegionFile implements Closeable {
 	@Override
 	public void close() throws IOException {
 		if (this.channel != null) {
+			ThreadRules.offRenderThread("closing a region file");
 			this.channel.close();
 			this.channel = null;
 		}

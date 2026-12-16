@@ -1,6 +1,8 @@
 package io.github.srjefers.olivine;
 
 import io.github.srjefers.olivine.bench.BenchDriver;
+import io.github.srjefers.olivine.disk.DiskIo;
+import io.github.srjefers.olivine.disk.SectionCodec;
 import io.github.srjefers.olivine.experiment.Experiment;
 import io.github.srjefers.olivine.game.BlockTable;
 import io.github.srjefers.olivine.game.ChunkCapture;
@@ -20,8 +22,10 @@ import io.github.srjefers.olivine.metal.NativeLibrary;
 import io.github.srjefers.olivine.metal.NativeThread;
 import io.github.srjefers.olivine.render.LodRenderer;
 import io.github.srjefers.olivine.render.QuadArena;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
@@ -33,7 +37,10 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.LevelResource;
 
 /**
  * The LOD as a whole: it connects the game's chunk events to the capture,
@@ -45,7 +52,10 @@ import net.minecraft.world.level.Level;
  * changes it, so its mesh waits a moment for the chunks that follow.
  *
  * <p>Everything here is for one world at a time. Leaving the world or
- * changing dimension throws the LOD away; nothing is kept on disk yet.
+ * changing dimension throws the LOD away. In a single-player world the
+ * land is also kept on disk, by save folder and dimension: the I/O thread
+ * writes what was captured a few seconds later, and reads it back when the
+ * world is opened again.
  */
 public final class Lod {
 	/** Off with {@code -Dolivine.lod=off}, and while the phase 0 experiment is on. */
@@ -59,6 +69,16 @@ public final class Lod {
 	/** A section of level 1 is meshed this long after a chunk changed it; each level above waits twice as long as the one below. */
 	private static final long MESH_DELAY_NS = 250_000_000L;
 	private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
+
+	/** A loaded section's meshes wait this long, so that the sections read right after it join the same mesh. */
+	private static final long LOAD_MESH_DELAY_NS = 100_000_000L;
+	/** How long quitting the game waits for the last land to be written. The game's own watchdog ends the process after 15 s. */
+	private static final long QUIT_WAIT_MS = 10_000L;
+	/** Where the land is kept: the game folder's olivine/lod, or another folder for tests. */
+	private static final String LOD_DIR = System.getProperty("olivine.lodDir", "");
+
+	/** A captured chunk on its way to a worker, with the world whose files it goes to, or null. */
+	private record Job(ChunkSnapshot snapshot, DiskIo.World disk) { }
 
 	/** What one worker thread keeps between jobs. */
 	private static final class Bench {
@@ -92,7 +112,13 @@ public final class Lod {
 	private static final AtomicLongArray meshedByLevel = new AtomicLongArray(ChunkColumns.LEVELS);
 	private static final AtomicLong workerErrors = new AtomicLong();
 
-	private static Workers<ChunkSnapshot> workers;
+	private static Workers<Job> workers;
+	private static DiskIo io;
+	/** The files of the world being built, or null when it is not kept on disk. Main thread only. */
+	private static DiskIo.World disk;
+	/** When the world was entered, and whether the land read back has been reported as drawn. Main thread only. */
+	private static long enteredNs;
+	private static boolean loadReported;
 	private static ChunkCapture capture;
 	private static LodRenderer renderer;
 	/** The level last entered, covered or not. Main thread only. */
@@ -116,7 +142,26 @@ public final class Lod {
 			return;
 		}
 		workers = new Workers<>(WORKERS, Lod::workerStarted, Lod::build, Lod::mesh, Lod::workerFailed);
-		capture = new ChunkCapture(workers::addBuild, () -> workers.waitingBuilds() < MAX_WAITING_BUILDS);
+		capture = new ChunkCapture(snapshot -> {
+			DiskIo.World world = disk;
+			if (world != null) {
+				// Counted until built, so that closing the world waits for this chunk.
+				world.builds.incrementAndGet();
+			}
+			workers.addBuild(new Job(snapshot, world));
+		}, () -> workers.waitingBuilds() < MAX_WAITING_BUILDS);
+		io = new DiskIo(new DiskIo.Sink() {
+			@Override
+			public void loaded(DiskIo.World world, SectionCodec.Section section) {
+				workers.addLoad(() -> putLoaded(world.generation, section));
+			}
+
+			@Override
+			public int waitingLoads() {
+				return workers.waitingLoads();
+			}
+		}, generation::get);
+		BenchDriver.lodDiskBytes = io::diskBytes;
 		renderer = new LodRenderer(Lod::unpark, workers::addChore, workers::requestMeshFromRenderThread);
 		BenchDriver.rendererInfo = () -> {
 			Map<String, String> info = renderer.describe();
@@ -157,6 +202,17 @@ public final class Lod {
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> enterFromEvent(null));
 		FrameHooks.setFrameTask(Lod::frame);
 		workers.start();
+		io.start();
+		Runtime.getRuntime().addShutdownHook(new Thread(Lod::quit, "Olivine quit"));
+	}
+
+	/** The game is quitting, its last frame gone: the land not written yet is written. The JVM's shutdown hook. */
+	private static void quit() {
+		long next = generation.incrementAndGet();
+		Long2ObjectOpenHashMap<ChunkColumns> old = store.clear(next);
+		long waited = io.stopAndWait(DiskIo.dumping() ? old : null, QUIT_WAIT_MS);
+		// The game's log may be shut already; standard output is not.
+		System.out.println("Olivine: quitting waited " + waited / 1_000_000L + " ms for the files; " + io.summary());
 	}
 
 	/**
@@ -187,10 +243,19 @@ public final class Lod {
 	/** Starts over for another world or dimension, or for none. Render thread. */
 	private static void enter(ClientLevel newLevel) {
 		long next = generation.incrementAndGet();
+		int waitingForLight = capture.waiting();
 		capture.reset(next);
 		workers.clear();
 		parked.clear();
-		store.clear(next);
+		Long2ObjectOpenHashMap<ChunkColumns> old = store.clear(next);
+		if (disk != null) {
+			// Written by the I/O thread, with the chunks still being built; nothing here waits for it.
+			io.close(disk, DiskIo.dumping() ? old : null);
+			if (waitingForLight > 0) {
+				Olivine.LOG.info("Left {} with {} chunks still waiting for their light; they are not kept", disk.folder, waitingForLight);
+			}
+			disk = null;
+		}
 		seen = newLevel;
 		String failure = renderer.failure();
 		if (newLevel == null) {
@@ -208,9 +273,43 @@ public final class Lod {
 			level = newLevel;
 		}
 		renderer.reset(next, newLevel == null ? 0 : newLevel.getMinY());
+		if (level != null) {
+			disk = openFiles(level, next);
+		}
+		enteredNs = System.nanoTime();
+		loadReported = false;
 		if (newLevel != null) {
 			Olivine.LOG.info("LOD {} in {}", level == null ? "inactive (" + inactiveReason + ")" : "started", newLevel.dimension().identifier());
 		}
+	}
+
+	/**
+	 * The files of a single-player world's dimension, kept in the game folder
+	 * by save folder and dimension. Null for a world on a server, which is
+	 * not kept yet. Render thread; touches no file.
+	 */
+	private static DiskIo.World openFiles(ClientLevel level, long gen) {
+		Minecraft mc = Minecraft.getInstance();
+		IntegratedServer server = mc.getSingleplayerServer();
+		if (server == null) {
+			Olivine.LOG.info("The LOD of this world is not kept on disk: it is not a single-player world");
+			return null;
+		}
+		Path save = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+		String saveName = save.getFileName().toString();
+		Path root = (LOD_DIR.isBlank() ? mc.gameDirectory.toPath().resolve("olivine").resolve("lod") : Path.of(LOD_DIR)).resolve(saveName);
+		Identifier dimension = level.dimension().identifier();
+		Path folder = root.resolve(dimension.getNamespace()).resolve(dimension.getPath());
+		int x = mc.player == null ? 0 : mc.player.getBlockX();
+		int z = mc.player == null ? 0 : mc.player.getBlockZ();
+		long seed;
+		try {
+			seed = server.overworld().getSeed();
+		} catch (RuntimeException e) {
+			Olivine.LOG.warn("The LOD of this world is not kept on disk: its seed could not be read ({})", e.toString());
+			return null;
+		}
+		return io.open(saveName, save, root, folder, seed, level.getMinY(), gen, x, z);
 	}
 
 	/** Once per frame on the render thread, after the frame is presented. */
@@ -227,6 +326,12 @@ public final class Lod {
 			return;
 		}
 		FrameHooks.addCaptureNs(capture.frame(level));
+		if (!loadReported && disk != null && !disk.loading() && idle()) {
+			loadReported = true;
+			Olivine.LOG.info("The LOD is complete {} ms after entering {}: read from the files in {} ms; {} sections drawn of {} meshed; {}",
+				(System.nanoTime() - enteredNs) / 1_000_000L, disk.folder, disk.loadNs() / 1_000_000L,
+				renderer.lastSections(), renderer.sectionCount(), io.summary());
+		}
 		if (ThreadRules.DEBUG) {
 			long now = System.nanoTime();
 			if (now - lastLogNs > LOG_EVERY_NS) {
@@ -246,7 +351,7 @@ public final class Lod {
 			"LOD state: copied={} (unlit={} atUnload={} droppedAtUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
 				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | "
 				+ "meshes waiting={} done={} ({} by level) avg={}us ({}) max={}us | drawn sections={} of {} draws={} quads={} of {} arena={}MB refused={} "
-				+ "gpu avg={}us max={}us | worker errors={} | levels avg={}us, trees {}, heap above level 0={}KB | {} | {} | slowest mesh: {} | after the first {}: {}",
+				+ "gpu avg={}us max={}us | worker errors={} | levels avg={}us, trees {}, heap above level 0={}KB | {} | {} | slowest mesh: {} | after the first {}: {} | files: {}",
 			capture.copied, capture.copiedUnlit, capture.copiedAtUnload, capture.droppedAtUnload, capture.forgotten, capture.waiting(),
 			capture.copyNs / copies / 1000L, capture.maxCopyNs / 1000L, String.format("%.1f", (double) capture.waitedFrames / copies),
 			workers.waitingBuilds(), buildNs.get() / builds / 1000L,
@@ -258,12 +363,13 @@ public final class Lod {
 			gpu[1] == 0L ? 0L : gpu[0] / gpu[1] / 1000L, gpu[2] / 1000L, workerErrors.get(),
 			levelsNs.get() / builds / 1000L, LevelBuilder.THIN_TREES ? "thinned" : "solid", store.coarseBytes() / 1024L, renderer.levelsNow(),
 			renderer.capNow(), slowestMesh,
-			FIRST_MESHES, slowestLaterMesh);
+			FIRST_MESHES, slowestLaterMesh, io.summary());
 	}
 
-	/** True when no chunk waits to be copied, built or meshed. Main thread. */
+	/** True when no chunk waits to be copied, built, read from the files or meshed. Main thread. */
 	private static boolean idle() {
-		return capture.waiting() == 0 && workers.waitingBuilds() == 0 && workers.waitingMeshes() == 0 && parked.isEmpty();
+		return capture.waiting() == 0 && workers.waitingBuilds() == 0 && workers.waitingMeshes() == 0 && parked.isEmpty()
+			&& workers.waitingLoads() == 0 && (disk == null || !disk.loading());
 	}
 
 	/** Figures for the benchmark's CSV header. Main thread. */
@@ -276,7 +382,8 @@ public final class Lod {
 			+ " heap_bytes=" + store.bytes() + " heap_bytes_above_level_0=" + store.coarseBytes()
 			+ " meshes=" + meshed.get() + " mesh_avg_us=" + meshNs.get() / Math.max(1L, meshed.get()) / 1000L
 			+ " mesh_max_us=" + maxMeshNs.get() / 1000L + " meshes_by_level=" + byLevel(false) + " mesh_avg_us_by_level=" + byLevel(true)
-			+ " worker_errors=" + workerErrors.get() + " slowest_mesh=[" + slowestMesh + "] slowest_after_" + FIRST_MESHES + "=[" + slowestLaterMesh + "]";
+			+ " worker_errors=" + workerErrors.get() + " slowest_mesh=[" + slowestMesh + "] slowest_after_" + FIRST_MESHES + "=[" + slowestLaterMesh + "]"
+			+ " files=[" + io.summary() + "]";
 	}
 
 	/** How many meshes were made of each level, or the average time one took in microseconds, as "a/b/c/d/e". */
@@ -300,8 +407,25 @@ public final class Lod {
 		}
 	}
 
-	private static void build(ChunkSnapshot snapshot) {
-		if (snapshot.generation != generation.get()) {
+	private static void build(Job job) {
+		ChunkSnapshot snapshot = job.snapshot();
+		DiskIo.World world = job.disk();
+		try {
+			build(snapshot, world);
+		} finally {
+			if (world != null) {
+				world.builds.decrementAndGet();
+			}
+		}
+	}
+
+	/**
+	 * Builds a chunk's columns. One captured before the world was left is
+	 * still built for that world's files, and goes no further.
+	 */
+	private static void build(ChunkSnapshot snapshot, DiskIo.World world) {
+		boolean current = snapshot.generation == generation.get();
+		if (!current && world == null) {
 			return;
 		}
 		long start = System.nanoTime();
@@ -310,7 +434,10 @@ public final class Lod {
 		buildNs.addAndGet(System.nanoTime() - start);
 		levelsNs.addAndGet(builder.levelsNs);
 		built.incrementAndGet();
-		if (!store.put(columns, snapshot.generation)) {
+		if (world != null) {
+			world.add(columns);
+		}
+		if (!current || !store.put(columns, snapshot.generation)) {
 			return;
 		}
 		for (int level = 0; level < ChunkColumns.LEVELS; level++) {
@@ -332,6 +459,29 @@ public final class Lod {
 				requestMesh(level, sectionX, sectionZ + 1);
 			}
 		}
+	}
+
+	/** Puts a section read from the files into the store, and asks for its mesh and its neighbours'. A worker. */
+	private static void putLoaded(long builtFor, SectionCodec.Section section) {
+		int level = section.level;
+		int along = LodStore.sectionChunks(level);
+		boolean stored = false;
+		for (int c = 0; c < section.start.length; c++) {
+			if (section.start[c] != null) {
+				int chunkX = section.sectionX * along + c % along;
+				int chunkZ = section.sectionZ * along + c / along;
+				stored |= store.putLoaded(level, chunkX, chunkZ, section.start[c], section.spans[c], builtFor);
+			}
+		}
+		if (!stored) {
+			return;
+		}
+		// The neighbours' side faces change too. The sections around are read right after, so their requests join.
+		workers.requestMeshLater(LodStore.sectionKey(level, section.sectionX, section.sectionZ), LOAD_MESH_DELAY_NS);
+		workers.requestMeshLater(LodStore.sectionKey(level, section.sectionX - 1, section.sectionZ), LOAD_MESH_DELAY_NS);
+		workers.requestMeshLater(LodStore.sectionKey(level, section.sectionX + 1, section.sectionZ), LOAD_MESH_DELAY_NS);
+		workers.requestMeshLater(LodStore.sectionKey(level, section.sectionX, section.sectionZ - 1), LOAD_MESH_DELAY_NS);
+		workers.requestMeshLater(LodStore.sectionKey(level, section.sectionX, section.sectionZ + 1), LOAD_MESH_DELAY_NS);
 	}
 
 	private static void requestMesh(int level, int sectionX, int sectionZ) {
