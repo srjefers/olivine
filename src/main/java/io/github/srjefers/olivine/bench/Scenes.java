@@ -154,10 +154,12 @@ final class Scenes {
 	 * without end. Played after the lap, so the whole route is held.
 	 */
 	private static List<BenchDriver.Stop> still() {
+		// Where the route starts, or with -Dolivine.bench.stillTick=n where the lap's camera is at tick n of it.
+		Route.Pose pose = Route.at(Integer.getInteger("olivine.bench.stillTick", 0));
 		return List.of(
-			new BenchDriver.Stop("view", Route.at(0), true),
-			BenchDriver.Stop.standing("still", Route.at(0), 120),
-			new BenchDriver.Stop("after", Route.at(0), true));
+			new BenchDriver.Stop("view", pose, true),
+			BenchDriver.Stop.standing("still", pose, 120),
+			new BenchDriver.Stop("after", pose, true));
 	}
 
 	/** The strip ends this far east. The land ends at about x 4,740, and the sea beyond it is walked for a little. */

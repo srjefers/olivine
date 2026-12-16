@@ -429,6 +429,10 @@ public final class LodRenderer implements MainPass.Drawer {
 	private int heldBackByCap;
 	/** Borders with finer land that the frame in hand looks at from the coarser side, where no seam wall can close them. */
 	private int coarseSideBorders;
+	/** Sections above level 0 that the frame in hand draws closer than the render distance plus LOADED_MARGIN. */
+	private int coarseNear;
+	private long recordedFramesCoarseNear;
+	private long playFramesCoarseNear;
 	private long recordedWalked;
 	private long recordedLeft;
 	private long recordedHeldBack;
@@ -530,6 +534,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.playFramesHeldBack = 0L;
 		this.playCoarseSide = 0L;
 		this.playFramesCoarseSide = 0L;
+		this.playFramesCoarseNear = 0L;
 		this.generation = newGeneration;
 		this.lowestBlock = lowestBlock;
 	}
@@ -579,7 +584,8 @@ public final class LodRenderer implements MainPass.Drawer {
 			.append(" (by the cap ").append(this.heldBackByCap).append(") coarse-side borders ").append(this.coarseSideBorders)
 			.append(", in the play's ").append(this.playFrames).append(" frames: held back ").append(this.playHeldBack)
 			.append(" in ").append(this.playFramesHeldBack).append(" frames, coarse-side borders ").append(this.playCoarseSide)
-			.append(" in ").append(this.playFramesCoarseSide).append(" frames,");
+			.append(" in ").append(this.playFramesCoarseSide).append(" frames, coarser than level 0 within the render distance plus ")
+			.append(LOADED_MARGIN).append(" blocks ").append(this.coarseNear).append(" now and in ").append(this.playFramesCoarseNear).append(" frames,");
 		for (int level = 0; level < ChunkColumns.LEVELS; level++) {
 			text.append(" L").append(level).append("=").append(this.heldSections[level]).append('/').append(this.heldQuads[level])
 				.append(" drawn ").append(this.frameSections[level]).append('/').append(this.frameQuads[level]);
@@ -657,6 +663,7 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.recordedHeldBack += this.heldBack;
 				this.recordedCoarseSide += this.coarseSideBorders;
 				this.framesWithCoarseSide += this.coarseSideBorders > 0 ? 1 : 0;
+				this.recordedFramesCoarseNear += this.lastDraws > 0 && this.coarseNear > 0 ? 1 : 0;
 				this.mostDraws = Math.max(this.mostDraws, this.lastDraws);
 				this.mostQuads = Math.max(this.mostQuads, quads);
 				if (this.lastDraws > 0) {
@@ -1224,6 +1231,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.heldBack = 0;
 		this.heldBackByCap = 0;
 		this.coarseSideBorders = 0;
+		this.coarseNear = 0;
 		Arrays.fill(this.frameSections, 0);
 		Arrays.fill(this.frameQuads, 0L);
 		this.cameraX = camera.pos.x;
@@ -1344,6 +1352,9 @@ public final class LodRenderer implements MainPass.Drawer {
 				drawn += count;
 			}
 			if (drawn > 0L) {
+				if (level > 0 && node.nearSquared < this.floorSquared) {
+					this.coarseNear++;
+				}
 				sections++;
 				quads += drawn;
 				this.frameSections[level]++;
@@ -1363,6 +1374,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.playFramesHeldBack += this.heldBack > 0 ? 1 : 0;
 		this.playCoarseSide += this.coarseSideBorders;
 		this.playFramesCoarseSide += this.coarseSideBorders > 0 ? 1 : 0;
+		this.playFramesCoarseNear += draws > 0 && this.coarseNear > 0 ? 1 : 0;
 		if (draws == 0) {
 			return 0;
 		}
@@ -1532,7 +1544,8 @@ public final class LodRenderer implements MainPass.Drawer {
 				+ " quads_mean=" + this.recordedQuads / frames + " quads_max=" + this.mostQuads);
 			info.put("lod_walk", "sections_looked_at_mean=" + this.recordedWalked / frames + " left_out_of_view_mean=" + this.recordedLeft / frames
 				+ " walk_all=" + WALK_ALL + " held_back_total=" + this.recordedHeldBack
-				+ " borders_from_the_coarse_side_total=" + this.recordedCoarseSide + " frames_with_one=" + this.framesWithCoarseSide);
+				+ " borders_from_the_coarse_side_total=" + this.recordedCoarseSide + " frames_with_one=" + this.framesWithCoarseSide
+				+ " frames_coarse_near=" + this.recordedFramesCoarseNear);
 			// The recorded frames come after a lap of the route, so they see land that was captured before. These
 			// count from the moment the world was entered, the lap included.
 			StringBuilder levelFrames = new StringBuilder();
@@ -1541,7 +1554,8 @@ public final class LodRenderer implements MainPass.Drawer {
 			}
 			info.put("lod_walk_play", "frames=" + this.playFrames + " held_back_total=" + this.playHeldBack
 				+ " frames_with_one_held_back=" + this.playFramesHeldBack + " borders_from_the_coarse_side_total=" + this.playCoarseSide
-				+ " frames_with_one=" + this.playFramesCoarseSide + " frames_drawing_each_level=" + levelFrames);
+				+ " frames_with_one=" + this.playFramesCoarseSide + " frames_coarse_near=" + this.playFramesCoarseNear
+				+ " frames_drawing_each_level=" + levelFrames);
 			StringBuilder levels = new StringBuilder(
 				"lod_distance=" + LOD_DISTANCE + " level_distance=" + LEVEL_DISTANCE + " follow_zoom=" + FOLLOW_ZOOM + " force_level=" + FORCE_LEVEL);
 			for (int level = 0; level < ChunkColumns.LEVELS; level++) {
