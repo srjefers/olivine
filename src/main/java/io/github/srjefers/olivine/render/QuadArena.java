@@ -40,9 +40,9 @@ public final class QuadArena {
 	public static final int DEFAULT_CAP_MB = 768;
 	/** Left under the cap for the index buffer and the draw tables. */
 	public static final long OTHER_BYTES = 4L << 20;
-	/** The cap on the LOD's Metal memory: at least three blocks, at most what the native side can hold. */
+	/** The cap on the LOD's Metal memory: at least two blocks, at most what the native side can hold. */
 	public static final long CAP_BYTES =
-		Math.clamp(Long.getLong("olivine.debug.vramCap", DEFAULT_CAP_MB), 28L, 8192L) << 20;
+		Math.clamp(Long.getLong("olivine.debug.vramCap", DEFAULT_CAP_MB), 20L, 8192L) << 20;
 	public static final int MAX_BLOCKS = (int) ((CAP_BYTES - OTHER_BYTES) / BLOCK_BYTES);
 	/** All the blocks together. */
 	public static final long BLOCKS_BYTES = MAX_BLOCKS * BLOCK_BYTES;
