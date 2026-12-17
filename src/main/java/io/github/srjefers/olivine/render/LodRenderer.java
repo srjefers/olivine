@@ -173,8 +173,8 @@ public final class LodRenderer implements MainPass.Drawer {
 		int quarters;
 		int chunks;
 		long quarterChunks;
-		/** The frame in which the current mesh arrived. */
-		long meshedFrame;
+		/** The frame from which this mesh has had fewer chunks than the section above counted in its quarter; 0 while it has not. */
+		long shortSince;
 
 		/**
 		 * The lowest and highest height of any mesh this section or one under it has had, seam walls included.
@@ -274,12 +274,11 @@ public final class LodRenderer implements MainPass.Drawer {
 	 */
 	private static final boolean SPLIT_ANY_COUNT = Boolean.getBoolean("olivine.debug.anyCount");
 	/**
-	 * A section's mesh has been there this many frames, 2 s at 120 frames a second, before a finer mesh with fewer
-	 * chunks stops standing in for its quarter. While land is captured the finer mesh is often behind by chunks
-	 * that the game has just loaded, inside its own terrain, where nothing of the LOD is drawn; the coarser mesh is
-	 * then made again and again, so it stays younger than this.
+	 * A split section stays split while a finer mesh has fewer chunks than it counted for this many frames in a
+	 * row, 5 s at 120 frames a second; past it the section is drawn whole. While land is captured the finer mesh is
+	 * often behind by chunks the game has just loaded, inside its own terrain, where nothing of the LOD is drawn.
 	 */
-	private static final int SHORT_AFTER_FRAMES = 240;
+	private static final int SHORT_LIMIT_FRAMES = 600;
 	/** Debug: with {@code -Dolivine.debug.levelTint=true} each level above 0 is tinted with a colour of its own. */
 	private static final boolean LEVEL_TINT = Boolean.getBoolean("olivine.debug.levelTint");
 	/** Debug: with {@code -Dolivine.debug.noSeams=true} no seam wall is drawn, to see what the seam walls close. */
@@ -507,6 +506,11 @@ public final class LodRenderer implements MainPass.Drawer {
 	private long recordedWalked;
 	private long recordedLeft;
 	private long recordedHeldBack;
+	/** Split sections kept split this frame with a finer mesh that was short; frames with one, recorded and of the play; the longest run. */
+	private int shortKeptNow;
+	private long recordedFramesShortKept;
+	private long playFramesShortKept;
+	private long longestShortRun;
 	private long recordedCoarseSide;
 	private long framesWithCoarseSide;
 	/**
@@ -676,6 +680,8 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.playCoarseSide = 0L;
 		this.playFramesCoarseSide = 0L;
 		this.playFramesCoarseNear = 0L;
+		this.playFramesShortKept = 0L;
+		this.longestShortRun = 0L;
 		this.generation = newGeneration;
 		this.lowestBlock = lowestBlock;
 	}
@@ -816,6 +822,7 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.recordedWalked += this.walked;
 				this.recordedLeft += this.leftOutOfView;
 				this.recordedHeldBack += this.heldBack;
+				this.recordedFramesShortKept += this.shortKeptNow > 0 ? 1 : 0;
 				this.recordedCoarseSide += this.coarseSideBorders;
 				this.framesWithCoarseSide += this.coarseSideBorders > 0 ? 1 : 0;
 				this.recordedFramesCoarseNear += this.lastDraws > 0 && this.coarseNear > 0 ? 1 : 0;
@@ -985,7 +992,6 @@ public final class LodRenderer implements MainPass.Drawer {
 			node.minHeight = update.minHeight;
 			node.maxHeight = update.maxHeight;
 			node.seamMinHeight = update.seamMinHeight;
-			node.meshedFrame = this.frameNumber;
 			node.quarters = LodStore.quarters(update.quarterChunks);
 			node.chunks = update.chunks;
 			node.quarterChunks = update.quarterChunks;
@@ -1341,6 +1347,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		}
 		node.judgedFrame = this.frameNumber;
 		node.inRange = false;
+		boolean wasSplit = node.split;
 		node.split = false;
 		if (node.parent != null && !this.judge(node.parent)) {
 			return false;
@@ -1367,7 +1374,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		node.inRange = true;
 		if (node.level > 0) {
 			boolean near = nearSquared < this.splitSquared[node.level] && nearSquared < this.capSplitSquared[node.level];
-			int missing = near ? missingBelow(node, this.known.isEmpty(), this.frameNumber) : 0;
+			int missing = near ? this.missingBelow(node, this.known.isEmpty(), wasSplit) : 0;
 			boolean present = hasMesh(node);
 			if (present && missing != 0 && missing != 3) {
 				this.heldBack++;
@@ -1421,23 +1428,34 @@ public final class LodRenderer implements MainPass.Drawer {
 	 * the disk cap deleted their file, or the mesh below has fewer chunks than the section, as when the game
 	 * loaded a few chunks of such a file's land again. The section is drawn whole in each case other than 0.
 	 *
-	 * <p>A mesh below with fewer chunks is not waited for, and counts only once the section's own mesh has been
-	 * there {@link #SHORT_AFTER_FRAMES} frames: while land is captured the coarser mesh is made again and again,
-	 * and the finer one is behind by chunks the game has just loaded, inside its own terrain.
+	 * <p>A mesh below with fewer chunks is not waited for. A section drawn whole the last time it was judged, or
+	 * new, is split only once every quarter with land has all its chunks below. One that is split stays split
+	 * while a mesh below is short for up to {@link #SHORT_LIMIT_FRAMES} frames in a row: while land is captured
+	 * the finer mesh is often behind by chunks inside the game's own terrain.
 	 *
 	 * @param allKnown whether the files' list has all been taken, so that a section not known is not in the files
 	 */
-	private static int missingBelow(Node node, boolean allKnown, long frameNumber) {
+	private int missingBelow(Node node, boolean allKnown, boolean wasSplit) {
 		int missing = 0;
-		boolean settled = !SPLIT_ANY_COUNT && frameNumber - node.meshedFrame > SHORT_AFTER_FRAMES;
 		for (int quarter = 0; quarter < 4; quarter++) {
 			Node child = node.children[quarter];
 			if ((node.quarters >> quarter & 1) == 0) {
 				continue;
 			}
 			if (child != null && hasMesh(child)) {
-				if (settled && child.chunks < LodStore.quarterCount(node.quarterChunks, quarter)) {
-					missing = missing == 0 ? 3 : missing;
+				if (!SPLIT_ANY_COUNT && child.chunks < LodStore.quarterCount(node.quarterChunks, quarter)) {
+					if (child.shortSince == 0L) {
+						child.shortSince = this.frameNumber;
+					}
+					long run = this.frameNumber - child.shortSince + 1;
+					if (!wasSplit || run > SHORT_LIMIT_FRAMES) {
+						missing = missing == 0 ? 3 : missing;
+					} else {
+						this.shortKeptNow++;
+						this.longestShortRun = Math.max(this.longestShortRun, run);
+					}
+				} else {
+					child.shortSince = 0L;
 				}
 			} else {
 				if (child != null && child.wanted && !child.fresh) {
@@ -1474,6 +1492,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.walked = 0;
 		this.leftOutOfView = 0;
 		this.heldBack = 0;
+		this.shortKeptNow = 0;
 		this.heldBackByCap = 0;
 		this.coarseSideBorders = 0;
 		this.coarseNear = 0;
@@ -1616,6 +1635,7 @@ public final class LodRenderer implements MainPass.Drawer {
 			this.playLevelFrames[level] += this.frameSections[level] > 0 ? 1 : 0;
 		}
 		this.playHeldBack += this.heldBack;
+		this.playFramesShortKept += this.shortKeptNow > 0 ? 1 : 0;
 		this.playFramesHeldBack += this.heldBack > 0 ? 1 : 0;
 		this.playCoarseSide += this.coarseSideBorders;
 		this.playFramesCoarseSide += this.coarseSideBorders > 0 ? 1 : 0;
@@ -1792,7 +1812,8 @@ public final class LodRenderer implements MainPass.Drawer {
 				+ " draws_mean=" + this.recordedDraws / frames + " draws_max=" + this.mostDraws
 				+ " quads_mean=" + this.recordedQuads / frames + " quads_max=" + this.mostQuads);
 			info.put("lod_walk", "sections_looked_at_mean=" + this.recordedWalked / frames + " left_out_of_view_mean=" + this.recordedLeft / frames
-				+ " walk_all=" + WALK_ALL + " held_back_total=" + this.recordedHeldBack
+				+ " walk_all=" + WALK_ALL + " frames_short_kept_split=" + this.recordedFramesShortKept
+				+ " held_back_total=" + this.recordedHeldBack
 				+ " borders_from_the_coarse_side_total=" + this.recordedCoarseSide + " frames_with_one=" + this.framesWithCoarseSide
 				+ " frames_coarse_near=" + this.recordedFramesCoarseNear);
 			// The recorded frames come after a lap of the route, so they see land that was captured before. These
@@ -1801,7 +1822,8 @@ public final class LodRenderer implements MainPass.Drawer {
 			for (int level = 0; level < ChunkColumns.LEVELS; level++) {
 				levelFrames.append(level == 0 ? "" : "/").append(this.playLevelFrames[level]);
 			}
-			info.put("lod_walk_play", "frames=" + this.playFrames + " held_back_total=" + this.playHeldBack
+			info.put("lod_walk_play", "frames=" + this.playFrames + " frames_short_kept_split=" + this.playFramesShortKept
+				+ " longest_short_run=" + this.longestShortRun + " held_back_total=" + this.playHeldBack
 				+ " frames_with_one_held_back=" + this.playFramesHeldBack + " borders_from_the_coarse_side_total=" + this.playCoarseSide
 				+ " frames_with_one=" + this.playFramesCoarseSide + " frames_coarse_near=" + this.playFramesCoarseNear
 				+ " frames_drawing_each_level=" + levelFrames);
