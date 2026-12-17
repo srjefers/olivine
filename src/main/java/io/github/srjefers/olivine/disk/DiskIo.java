@@ -470,6 +470,7 @@ public final class DiskIo {
 	private int deleteLand(Path root) throws IOException {
 		ThreadRules.offRenderThread("listing the land to delete");
 		int[] deleted = {0};
+		int[] failed = {0};
 		Files.walkFileTree(root, new SimpleFileVisitor<>() {
 			@Override
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
@@ -481,8 +482,7 @@ public final class DiskIo {
 						Files.deleteIfExists(file);
 						deleted[0]++;
 					} catch (IOException e) {
-						// It costs only itself. It stays, and its land would be read as this world's: that needs a file in
-						// Olivine's own folder that Olivine wrote and cannot delete, which this does not guard against.
+						failed[0]++;
 						Olivine.LOG.warn("Olivine could not delete {}: {}", file, describe(e));
 					}
 				}
@@ -491,6 +491,7 @@ public final class DiskIo {
 
 			@Override
 			public FileVisitResult visitFileFailed(Path file, IOException e) {
+				failed[0]++;
 				Olivine.LOG.warn("Olivine could not look at {}: {}", file, describe(e));
 				return FileVisitResult.CONTINUE;
 			}
@@ -500,6 +501,11 @@ public final class DiskIo {
 				return FileVisitResult.CONTINUE;
 			}
 		});
+		if (failed[0] > 0) {
+			// Land of the other world would stay, and be read as this one's. Its identity is left as it was, and this
+			// world's land is neither read nor kept in this play; the next play tries again.
+			throw new IOException(failed[0] + " files of another world's land could not be deleted or looked at, so this world's land is not kept in this play");
+		}
 		return deleted[0];
 	}
 
