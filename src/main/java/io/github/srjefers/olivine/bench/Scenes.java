@@ -30,6 +30,8 @@ final class Scenes {
 			case "restart" -> restart();
 			case "horizon" -> horizon();
 			case "look" -> look();
+			case "change" -> change();
+			case "hops" -> hops();
 			default -> List.of();
 		};
 	}
@@ -207,6 +209,46 @@ final class Scenes {
 			stops.add(new BenchDriver.Stop("again", pose, true));
 		}
 		return stops;
+	}
+
+	/**
+	 * Each change of world a player makes, from where the route starts: to the End and back, to the Nether and
+	 * back, and out to the title and in again, with a picture after each once everything is drawn. The log counts
+	 * the frames of each change, from its stop until the next or for 30 s.
+	 */
+	private static List<BenchDriver.Stop> change() {
+		Route.Pose start = Route.at(0);
+		Route.Pose nether = new Route.Pose(80.5, 100.0, 0.5, 0.0F, 10.0F);
+		return List.of(
+			new BenchDriver.Stop("before", start, true),
+			new BenchDriver.Stop("to-the-end", start, false, "execute in minecraft:the_end run tp @a 640.5 160 0.5"),
+			new BenchDriver.Stop("end", new Route.Pose(640.5, 160.0, 0.5, 90.0F, 10.0F), true),
+			new BenchDriver.Stop("from-the-end", new Route.Pose(640.5, 160.0, 0.5, 90.0F, 10.0F), false,
+				"execute in minecraft:overworld run tp @a 640.5 160 0.5"),
+			new BenchDriver.Stop("back-from-the-end", start, true),
+			new BenchDriver.Stop("to-the-nether", start, false, "execute in minecraft:the_nether run tp @a 80.5 100 0.5"),
+			new BenchDriver.Stop("nether", nether, true),
+			new BenchDriver.Stop("from-the-nether", nether, false, "execute in minecraft:overworld run tp @a 640.5 160 0.5"),
+			new BenchDriver.Stop("back-from-the-nether", start, true),
+			BenchDriver.Stop.leaving("leave", start),
+			new BenchDriver.Stop("after", start, true));
+	}
+
+	/**
+	 * Changes of world in the middle of the LOD's work: right after joining, while a whole horizon is read, to
+	 * the End and back; then three changes run in one tick; then the same world left and entered again at once.
+	 * The last picture is taken once everything is drawn again, and the log has the counts.
+	 */
+	private static List<BenchDriver.Stop> hops() {
+		Route.Pose start = Route.at(0);
+		return List.of(
+			new BenchDriver.Stop("hop-1", start, false, false, false, true, false, 0,
+				"execute in minecraft:the_end run tp @a 640.5 160 0.5", "execute in minecraft:overworld run tp @a 640.5 160 0.5"),
+			new BenchDriver.Stop("hop-2", start, false, false, false, true, false, 0,
+				"execute in minecraft:the_end run tp @a 640.5 160 0.5", "execute in minecraft:overworld run tp @a 640.5 160 0.5",
+				"execute in minecraft:the_end run tp @a 640.5 160 0.5", "execute in minecraft:overworld run tp @a 640.5 160 0.5"),
+			BenchDriver.Stop.leaving("leave", start),
+			new BenchDriver.Stop("after", start, true));
 	}
 
 	/** The strip ends this far east. The land ends at about x 4,740, and the sea beyond it is walked for a little. */

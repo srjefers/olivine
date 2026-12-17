@@ -273,7 +273,8 @@ public final class Lod {
 			if (level != null) {
 				logState();
 			} else {
-				Olivine.LOG.info("LOD memory, no world drawn: {}", renderer.capNow());
+				Olivine.LOG.info("LOD memory, no world drawn: {}; {}; meshes waiting {}, builds waiting {}, loads waiting {}",
+					renderer.capNow(), ramNow(), workers.waitingMeshes() + parked.size(), workers.waitingBuilds(), workers.waitingLoads());
 			}
 		};
 		MainPass.setDrawer(renderer);

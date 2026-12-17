@@ -193,6 +193,14 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	private long joinLongestNs;
 	private long joinLongestAtNs;
 	private long joinLodCpuMaxNs;
+	/** The frames from a stop that changes the world, by a command or by leaving, until the next such stop or for 30 s. */
+	private long changeStartNs = -1L;
+	private String changeName = "";
+	private int changeFrames;
+	private int changeLate;
+	private long changeLongestNs;
+	private long changeLongestAtNs;
+	private long changeLodCpuMaxNs;
 
 	private BenchDriver() { }
 
@@ -242,6 +250,21 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 					JOIN_WATCH_NS / 1_000_000_000L, this.joinFrames, this.joinLate, String.format("%.2f", this.joinLongestNs / 1e6),
 					String.format("%.1f", this.joinLongestAtNs / 1e9), this.joinLodCpuMaxNs / 1000L);
 				this.joinWatchStartNs = -1L;
+			}
+		}
+		if (this.changeStartNs >= 0L) {
+			long frame = nowNs - this.lastFrameNs;
+			this.changeFrames++;
+			if (frame > 16_667_000L) {
+				this.changeLate++;
+			}
+			if (frame > this.changeLongestNs) {
+				this.changeLongestNs = frame;
+				this.changeLongestAtNs = nowNs - this.changeStartNs;
+			}
+			this.changeLodCpuMaxNs = Math.max(this.changeLodCpuMaxNs, lodCpu);
+			if (nowNs - this.changeStartNs >= JOIN_WATCH_NS) {
+				this.endChangeWatch(nowNs);
 			}
 		}
 		if (this.phase == Phase.FLY) {
@@ -404,6 +427,28 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.to(Phase.ENTERING);
 	}
 
+	/** Starts counting the frames of a change of world, and ends the count of the one before. */
+	private void startChangeWatch(String name) {
+		long now = System.nanoTime();
+		if (this.changeStartNs >= 0L) {
+			this.endChangeWatch(now);
+		}
+		this.changeStartNs = now;
+		this.changeName = name;
+		this.changeFrames = 0;
+		this.changeLate = 0;
+		this.changeLongestNs = 0L;
+		this.changeLongestAtNs = 0L;
+		this.changeLodCpuMaxNs = 0L;
+	}
+
+	private void endChangeWatch(long now) {
+		Olivine.LOG.info("After the change at stop {}: {} frames in {} s, {} over 16.7 ms, the longest {} ms at {} s; the LOD's longest on the render thread {} us",
+			this.changeName, this.changeFrames, String.format("%.1f", (now - this.changeStartNs) / 1e9), this.changeLate,
+			String.format("%.2f", this.changeLongestNs / 1e6), String.format("%.1f", this.changeLongestAtNs / 1e9), this.changeLodCpuMaxNs / 1000L);
+		this.changeStartNs = -1L;
+	}
+
 	private void entering(Minecraft mc) {
 		if (this.phaseTicks > ENTER_TIMEOUT_TICKS) {
 			this.fail(mc, "the world did not load; screen=" + mc.gui.screen());
@@ -553,6 +598,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.afterSettleTicks++;
 		if (stop.leave()) {
 			Olivine.LOG.info("Stop {}: leaving the world", stop.name());
+			this.startChangeWatch(stop.name());
 			lodLog.run();
 			mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
 			this.to(Phase.LEFT);
@@ -567,6 +613,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			}
 			if (stop.commands().length > 0) {
 				Olivine.LOG.info("Stop {}: running {} commands", stop.name(), stop.commands().length);
+				if (String.join(" ", stop.commands()).contains("execute in ")) {
+					this.startChangeWatch(stop.name());
+				}
 				this.runServerCommands(mc, stop.commands());
 			}
 		}
