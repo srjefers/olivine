@@ -875,6 +875,12 @@ public final class DiskIo {
 			}
 		}
 		world.files.clear();
+		// The list of what its files hold goes with the world: the RAM cap counts only the worlds still open.
+		long index = 0L;
+		for (World other : this.open) {
+			index += other.onDisk.size() * INDEX_ENTRY_BYTES;
+		}
+		this.indexBytes = index;
 		this.summary = this.describeWorld(world);
 		Olivine.LOG.info("Olivine closed {} in {} ms: {}", world.folder, (System.nanoTime() - start) / 1_000_000L, this.summary);
 		if (storeForCheck != null && dumping()) {
