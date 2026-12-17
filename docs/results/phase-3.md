@@ -116,3 +116,122 @@ The runs are `20261217-010650`, `011041` and `011433-lod-p3final`, and `20261217
 - Chunks still waiting for their light when the world is left are not kept, as before (one log line gives their number).
 - A chunk captured again is written again, even when nothing changed.
 - The RAM and disk caps, a whole horizon, and the rest of world and dimension change are later sessions'.
+
+## Session 2, 2026-12-17: the caps on RAM and disk
+
+The LOD reads land from its files as it needs it, keeps what fits under a RAM cap of 512 MB, and keeps a world's files under a disk cap of 2 GB. Over a whole horizon of 4,096 blocks the view is complete 5.6 to 6.1 seconds after joining, and the land drawn is the same at a cap of 48 MB, 512 MB and 4 GB. Five steps, 8 to 12, and one change to the benchmark on `jefers/phase-3-persistence`; steps 11 and 12 came from the disk cap's plays.
+
+### How it works
+
+- **At open** the I/O thread reads only the files' headers. The renderer gets the list of sections there, nearest first, and takes 256 a frame; each becomes a section that lacks its mesh. 17,520 sections were listed in 83 to 106 ms.
+- **A mesh** needs its section and the four beside it whole in memory, since its side faces look across their edges. Those that are not are read first and the mesh waits for them, 32 meshes at most; the rest wait their turn. A section the files do not hold, and where nothing was captured, is answered as having no land, so the renderer does not ask for it again.
+- **The store** keeps sections of one level each, in the order of use, and lets go of the oldest while the LOD's RAM is over the cap. Nothing is pinned: a section read again has the chunks still waiting to be written laid over it.
+- **What the cap counts:** the store's columns, the chunks waiting to be written, land read and not yet stored, the list of what the files hold on both sides (16 bytes a section on the I/O thread, 200 for a section's node in the renderer, estimated), and the workers' quad lists and grids. It does not count the meshes on their way to the GPU, the I/O thread's buffers for one section, the region files' headers kept open (64 files at most, 1 KB each), the Metal memory, which has its own cap, or the native library. A chunk waiting to be written is also in the store and counted twice, so the figure errs high by the bytes waiting.
+- **Reads come before writes**, unless the chunks waiting pile up to an eighth of their limit; a write serves reads between its sections. The limit is half the RAM cap. A captured chunk leaves memory only once it is on disk; past the limit, when the disk cannot keep up, a chunk is kept in memory only, with one log line.
+- **The disk cap** counts a world's files, all its dimensions together, when the world is opened and after each write. Over it, files are deleted until they take 90%: level 0 first, the file written longest ago first, then level 1 and so on, so the coarse land of the horizon goes last. A chunk seen again is written again, so a file's time says when its land was last visited; that is why rewriting an unchanged chunk is kept. A file written in the last two minutes, or one within 1,024 blocks of where the player was when the world was opened, goes only when nothing else is left (step 12). A deleted file's sections are answered as having no land, and the section above is drawn in their place.
+- **On the heap.** The store stays on the Java heap. The mesher reads the columns as Java arrays; off the heap they would be copied back for every mesh. With the cap the heap holds what the cap allows (assumed, DESIGN.md).
+
+### The test land
+
+`bench/FillHorizon.java` reads a store, finds the largest rectangle of chunks that has every level, and fills a circle of 4,096 blocks around the world's origin with copies of it, mirrored every other time so that their edges meet. The source was the store of session 1's flights: 1,260 chunks, x −30 to 29 and z −47 to −27. The land is in `run/bench/horizon/` on the dev Mac, which Git ignores and no play writes into; each play used a clone of it made with `cp -Rc`, given with `-Polivine.lodDir`. Copies of one place do not look like a world: the land the game captures around the player is the seed's own, and where it meets the copies a wall shows, as at the edge of any captured land.
+
+| What | Figure |
+|---|---|
+| Chunks in the circle, sections, files | 205,892 chunks, 17,520 sections, 308 files |
+| Bytes on disk | 674,273,775, 643 MB: 3.27 KB a chunk, the files new and without unused bytes. By level 0 to 4: 430.6, 178.2, 54.5, 10.0 and 1.0 MB. Before compression 2,651 MB |
+| Making it | 5.5 s with 12 threads, by the program |
+
+Session 1 worked out 785 MB for a whole circle at 3.8 KB a chunk. The copies are of one wooded place, so real land may weigh more or less.
+
+### Figures
+
+Measured unless marked. The scene `horizon` joins the world where the route starts, takes a picture there, turns west at the same place, takes a picture without the spyglass and through it, and stands still for a minute. The runs are `20261217-021536-lod-s2hf-d1`, `022152-lod-s2hf-d2`, `021741-lod-s2hf-r48` and `021947-lod-s2hf-r4096`, on the final code but for step 12, which acts only at the disk cap.
+
+| What | Default cap, 512 MB | 48 MB | 4,096 MB |
+|---|---|---|---|
+| The view complete after entering | 5,772 and 5,664 ms | 6,064 ms | 5,602 ms |
+| Sections asked of the I/O thread for it | 4,928 and 4,849; 178 of the first were in no file | 14,927 | 4,538 |
+| Sections meshed, drawn | 3,457, 259 | 3,452, 259 | 3,454, 259 |
+| RAM counted at the end | 512 MB, the store 507 MB | 42.7 MB, the store 38.1 MB | 901 MB, nothing let go of |
+| Sections let go of | 2,214, 499 MB | 14,712, 3,060 MB | 0 |
+| Reading a section on the I/O thread | 447 µs on average, 4,750 sections in 2.1 s | 341 µs | |
+| From asking for a mesh to having it, while joining | 2.84 s on average, 5.24 s at most, 4,067 asks | 2.91 s, 5.19 s | |
+| Standing still for a minute | nothing read, let go of or meshed | the same | the same |
+| The first 30 s in the world | 6 and 5 frames over 16.7 ms, the longest 24.0 and 23.3 ms; the LOD's longest frame on the render thread 0.91 and 1.05 ms | 8, 25.3 ms; 1.20 ms | 11, 31.9 ms; 18.2 ms |
+
+The same scene from an empty store, `20261217-025020-lod-s2h-empty`: complete 2,237 ms after entering, and in the first 30 s 5 frames over 16.7 ms, the longest 42.7 ms, the LOD's longest 0.69 ms. So joining a whole horizon adds no late frame that joining an empty store lacks.
+
+The time from asking for a mesh to having it is taken over the whole play, so it is the join's: thousands of sections are asked for at once and answered nearest first. The longest frame of the LOD's at 4,096 MB, 18.2 ms on the render thread, was seen once and not followed; at that cap the heap holds 900 MB of columns, and a pause of the collector is a guess. In the earlier plays of the same scene the LOD's longest frame in the first 30 s was 0.9 to 8.3 ms, at any cap.
+
+A play in the debug build (`20261217-024814-lod-s2h-dbg`) logs each wait of 250 ms or more for the view to be complete again. Joining: 5,719 ms, with 4,769 sections read, 4,140 meshes made and 2,014 sections let go of. Turning west and raising the spyglass on land out to 4,096 blocks logged no wait: at the default VRAM cap the spyglass asks for no finer meshes, which is why far land is coarser through it (below). At 8,192 MB every section of the circle is meshed while joining, in 17.3 s, and the spyglass then needs nothing either. The debug build logged one long frame of the LOD's, 7.8 ms, the first in the world, before any of the parts it times.
+
+### Flights
+
+With the benchmark's defaults, on the final code but for step 12: two flights from an empty store and two over a whole horizon, each on its own clone. All four were clean, at 120 frames per second. Lowest to highest, beside session 1's finals `20261217-010650`, `011041` and `011433-lod-p3final`:
+
+| Measure | From an empty store | Session 1 | Over a whole horizon |
+|---|---|---|---|
+| Frame time, median and p99 | 8.226 to 8.246, 9.488 to 9.489 ms | 8.247 to 8.255, 9.493 to 9.502 ms | 8.292, 9.523 to 9.525 ms |
+| Hitches | 0, 0 | 1, 0, 0 | 10, 12 |
+| The LOD on the render thread, median | 0.059 to 0.060 ms | 0.058 to 0.059 ms | 0.134 to 0.137 ms |
+| The pass on the GPU, median and p99 | 1.754 to 1.773, 2.16 to 2.44 ms | 1.757 to 1.771, 2.11 to 2.27 ms | 2.587 to 2.741, 4.54 to 4.62 ms |
+| Quads drawn a frame, mean | 0.62 million | 0.62 million | 1.74 million |
+| The RAM the LOD counts | 105 to 110 MB | | 508 to 512 MB, the store 503 to 507 |
+| Sections read and let go of, measured part | none | | 26 a second each; 100 meshes a second against 80 |
+| The Java heap, used and committed | 0.90 to 2.57 GB; 2.34 to 2.79 GB | | 1.40 to 3.95 GB; 3.31 to 4.10 GB |
+| Metal memory | 791 MB | 791 MB | 1,303 MB |
+| The process's footprint, peak | 4,970 and 4,986 MB | 4,745 to 4,859 MB | 7,032 and 7,061 MB |
+| The first 30 s in the world | 3 and 4 frames over 16.7 ms, the longest 111 and 116 ms; the LOD's longest 5.0 and 8.8 ms | 3 to 6, 29 to 60 ms; 0.6 to 6.5 ms | 4 and 8, 121 and 32 ms; 4.9 and 4.1 ms |
+
+The runs are `20261217-022614` and `023358-lod-s2e`, and `023006` and `023749-lod-s2fh`. From an empty store a flight costs what session 1's did; its land is listed as there being none, and the 996 sections a flight's capture asks for are answered from the chunks waiting to be written. Over a whole horizon the route sees land out to 4,096 blocks in every direction: the walk draws 265 sections a frame against 104, the VRAM cap holds 3,316 meshes, and as the camera goes round the cap drops far meshes and asks for them again, whose land the RAM cap has let go of. The view is never complete in the lap, which flies at twice the speed; during the measured part each read is about 450 µs of the I/O thread. Of the 22 hitches, 10 had the LOD's pass at 7 to 10.5 ms on the GPU, and 12 the driver's submit at 17 to 30 ms while the GPU was busy for 2.2 to 7.4. Joining the whole horizon had no more late frames than joining an empty store.
+
+The same flight at a RAM cap of 48 MB (`20261217-024141-lod-s2fh-r48`), clean: the LOD counted 44 to 49 MB, and read and let go of 63 sections a second against 26, 7,561 in the measured part, 316 µs each. It cost the same on the render thread, 0.135 ms, and on the GPU, 2.607 ms, and nothing waited: no captured chunk was dropped. It had 5 hitches, each with the pass at 8.3 to 9.8 ms on the GPU, and none of the other kind. Its heap stayed at 0.78 to 1.67 GB used and 1.70 to 1.82 GB committed, and its footprint peaked at 4,770 MB, against 7,032 and 7,061 at the default cap. So over a whole horizon the default cap's 512 MB of columns made the process take about 2.3 GB more, most of it heap the collector committed and did not give back. That the hitches whose time is all in the driver's submit are pauses of the collector, which hold the render thread as it comes back from the driver, is a guess: the benchmark does not log the collector.
+
+### The picture does not depend on the RAM cap
+
+Pixels that differ, counted with `bench/diff_shots.py` over the whole frame of 4,096,000 pixels and over the rows from 800 down, below the clouds and the far horizon:
+
+| Pair | Starting view | West | West, through the spyglass | West, after a minute |
+|---|---|---|---|---|
+| Default against default, two plays | 701; 0 | 1,734; 0 | 0; 0 | 1,354; 77 |
+| Default against 4,096 MB | 314 to 1,005; 0 | 855 to 2,560; 0 | 0; 0 | 570 to 1,896; 13 to 70 |
+| Default against 48 MB | 1,758 to 2,445; 101 | 5,303 to 7,007; 17 | 0; 0 | 2,875 to 4,126; 48 to 69 |
+
+Through the spyglass nothing moves, neither clouds nor water, and the three caps give the same picture to the pixel. The 48 MB play differs a little more in the whole frame: a script outside the repository placed those pixels in the band of far clouds just above the horizon, which its later stops met a few seconds later in the game's time, and the 101 below row 800 in the game's own terrain near the camera.
+
+The first plays of this scene did differ: at 48 MB the land the game had captured around the player was gone, and the files' land was drawn there. The chunks waiting to be written were then limited to an eighth of the RAM cap, 6 MB, and the 171 past it were dropped from the writes and let go of under the cap (`20261217-020122-lod-s2h-r48`: 87,867 pixels differ in the west view). Since then they are written as soon as they take a sixteenth of the cap, and dropped only past half of it; the same play dropped none (`021057-lod-s2h-r48b`, `021741-lod-s2hf-r48`).
+
+### The VRAM cap over a whole horizon
+
+At the default of 768 MB the LOD holds 3,440 to 3,457 meshes, 581 MB of them in 74 blocks of 8 MB, out of 2,600 MB that the cap ranks for a whole horizon; 192 MB of those are needed by the plain view. With a cap of 8,192 MB every section of the circle is meshed: 17,520 meshes, 135 million quads, 2,067 MB of meshes in 259 blocks, and the device's figure for the process 2,735 MB against 1,255 MB at the default; the view was complete 17.3 s after entering, with 19,960 sections asked (`20261217-022358-lod-s2hf-v8192`).
+
+In a plain view the default cap draws nothing coarser: below row 800 the pictures differ by 20 to 263 pixels, and above it by clouds, which a crop of the horizon shows the same. Through the spyglass it does: 570,473 pixels differ, the mountains 4,000 blocks away drawn in columns 4 to 8 blocks wide at 768 MB and block by block at 8,192. Session 6 worked out both; they are measured now.
+
+### The disk cap
+
+`20261217-021331-lod-s2h-disk620`, on a clone in which the 42 level-0 files from x −2,560 to 1,023 and z −1,536 to 1,535 were made a day older than the rest, with a cap of 620 MB: at open, "took 643 MB, over the disk cap of 620 MB; 42 files deleted, [42, 0, 0, 0, 0] of each level", 557 MB left. The view was complete 5.7 s after entering with 4 sections answered as having no land, and nothing was asked again in the minute standing still.
+
+Those files held the land around the player too, which the order of deletion keeps for last in a real world, since it is the land visited last. With them gone, the land past the game's terrain to the west is drawn at level 1, in columns 2 blocks wide, out to 512 blocks, where level 1 is drawn anyway; the walls where captured land met the copies went with it; and at the left edge of the starting view a block of level 1 land stands over the game's terrain, its side cut open. Step 12 keeps the files near the player for last for that reason.
+
+With step 12, `20261217-024609-lod-s2h-disk622`, on a clone in which the 42 level-0 files from x −4,096 to −513 and z −1,536 to 1,535 were made a day older, with a cap of 622 MB: 43 files deleted, all of level 0. 38 of the aged ones went, and 4 of them were spared as near the player: where the player stood when the world was opened, before the scene moved the camera, was within 1,024 blocks of them. 5 others went in their place. The view was complete 5.4 s after entering. The pictures are those of the default cap: 0 pixels differ through the spyglass, and 0 to 29 below row 800 in the plain views. Land of level 0 farther than 1,024 blocks is not drawn in these views, plain or through the spyglass at the default VRAM cap, so its loss shows only once the player goes back there: within 512 blocks of the camera that land is then drawn in columns 2 blocks wide, as in the first play's pictures, until the game loads its chunks again within the render distance.
+
+The pictures, at the game's size, are in `run/screenshots/` on the dev Mac: `lod-s2hf-d1-view.png`, `-west.png` and `-zoom-west.png` for a whole horizon with the default caps; `lod-s2hf-r48-*.png` for the same at a RAM cap of 48 MB; `lod-s2hf-v8192-zoom-west.png` for the spyglass at a VRAM cap of 8,192 MB; `lod-s2h-disk620-*.png` for land dropped around the player; `lod-s2h-disk622-*.png` for land dropped far from it.
+
+### Found while building, and in the reading of the whole change
+
+- The chain of meshes waiting their turn stopped when a mesh went on without waiting for land: 1,217 were left waiting in the first play of the scene, and the view was never complete. Each mesh made now lets one go.
+- At 48 MB captured land was lost, as above: chunks waiting to be written were dropped at an eighth of the cap.
+- A mesh made for the old world could enter the sets of meshes that wait after a world change had emptied them, and the LOD would then never be idle; a read whose answer came for the old world could take the new world's entry. Both now check the world's generation under the sets' lock.
+- A read that threw an unchecked exception was never answered, and its mesh would have waited for ever. Every read is now answered, with no land when it fails.
+- Sections let go of were counted without their chunks' bytes in the log's figure; the cap itself counted them right.
+- At the disk cap, a quarter whose land was in a deleted file held the view incomplete for ever, so each stop of a scene waited out its 90 s (`20261217-020956-lod-s2h-disk620`, stopped). Step 11.
+- While joining, the longest wait for a mesh, 5.2 to 5.3 s, is past the renderer's timeout of 600 frames, 5 s at 120 frames a second; such a mesh is asked for again 120 frames later. Not changed.
+
+The reading found no queue without a bound: the reads asked are kept once each in a set, the meshes waiting their turn are a set of sections, and the I/O thread stops reading while 64 loads wait for the workers.
+
+### What this session did not do
+
+- No play forced a full disk, a file that cannot be written or a failed copy with the new code; step 9 was read and built, not forced.
+- The disk cap acted only when a world was opened; no play passed it during a write.
+- Nothing was played on a server or with nothing written.
+- The 30-minute loop, the process's memory against the LOD off, and the polish of world and dimension change are sessions 3 and 4's.

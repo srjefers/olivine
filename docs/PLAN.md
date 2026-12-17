@@ -91,6 +91,8 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 
 **Phase 3, session 1 is done** (2026-12-17). A single-player world's land is kept in region files of one level each, written by one I/O thread a few seconds after capture and when the world is left, and read back when it is opened again: after a restart the horizon is back about 2.3 seconds after joining. Damaged files, a folder that cannot be written, a full disk and a kill in a write were each forced once and cost only their own land. What it built and measured is in [results/phase-3.md](results/phase-3.md).
 
+**Phase 3, session 2 is done** (2026-12-17). The LOD reads land from its files as it needs it, and stays under a RAM cap of 512 MB and a disk cap of 2 GB per world. Over a whole horizon of 4,096 blocks the view is complete about 5.7 seconds after joining, and the land drawn is the same at RAM caps of 48 MB, 512 MB and 4 GB. What it built and measured is in [results/phase-3.md](results/phase-3.md).
+
 ## Fixes before phase 2
 
 Decided 2026-12-09, from the review of 2026-12-07. The findings are in [results/review-2026-12-07.md](results/review-2026-12-07.md), and the numbers below are its numbers. Results go to `results/fixes-before-phase-2.md`.
