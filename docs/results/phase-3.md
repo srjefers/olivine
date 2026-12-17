@@ -4,11 +4,11 @@ Land kept on disk. What the plan asks of this phase is in the table of phases in
 
 ## Session 1, 2026-12-17: region files and the I/O thread
 
-In a single-player world the land the LOD captures goes to disk a few seconds later, and when the world is opened again the horizon is drawn from the files 2.3 to 2.4 seconds after joining, with only the chunks within the render distance loaded by the game. A flight that writes its land costs what session 7's finals cost. Six steps and two changes to the benchmark, on `jefers/phase-3-persistence`.
+In a single-player world the land the LOD captures goes to disk a few seconds later, and when the world is opened again the horizon is drawn from the files 2.3 to 2.4 seconds after joining, with only the chunks within the render distance loaded by the game. A flight that writes its land costs what session 7's finals cost. Seven steps and two changes to the benchmark, on `jefers/phase-3-persistence`.
 
 ### The format
 
-Land is kept in `olivine/lod/<save folder>/<namespace>/<dimension>/` in the game folder. Beside the dimensions, `world.txt` holds the world's seed and the time the save folder was made. A region file holds 8 by 8 sections of one level, and a section is 64 by 64 columns at any level: 4 by 4 chunks at level 0, 64 by 64 at level 4. So a level is read without the finer ones, a section without the rest of its region, and a write needs only the one section in memory.
+Land is kept in `olivine/lod/<save folder>/<namespace>/<dimension>/` in the game folder. Beside the dimensions, `world.txt` holds the world's seed and the time the save folder was made, in whole seconds. A region file holds 8 by 8 sections of one level, and a section is 64 by 64 columns at any level: 4 by 4 chunks at level 0, 64 by 64 at level 4. So a level is read without the finer ones, a section without the rest of its region, and a write needs only the one section in memory.
 
 | Part | Layout, big-endian |
 |---|---|
@@ -88,7 +88,13 @@ On copies of a store, with `-Polivine.lodDir`. Each cost only its own land, with
 | The game killed in a write, between a section's block and its entry | The next play read 284 sections, none damaged | `010052-lod-p3kill`, `010128-lod-p3afterkill` |
 | `world.txt` of another world | "the land kept ... was another world's ...; 32 files deleted"; the LOD began empty | `005859-lod-p3ident` |
 
-A program in a scratch folder made a folder, deleted it and made it again 1.5 seconds later: Java read a birth time 1 second later for the second one, and the same after a file was written inside it. Birth times are read in whole seconds, so a world made again within the same second would not be told apart.
+A program in a scratch folder made a folder, deleted it and made it again 1.5 seconds later: Java read a birth time 1 second later for the second one, and the same after a file was written inside it. Birth times are compared in whole seconds, so a world made again within the same second would not be told apart.
+
+**Found in review, step 7.** Three faults in `DiskIo`, each fixed and forced once with a short scene on a copy of the store:
+
+- A dimension's path may hold slashes, `mod:caves/deep`, and deleting a world's land looked two folders deep only, so such a dimension kept the old world's land. It now walks every folder under the save's root, without following links, and deletes only region files; the dimension's folder is made by the game's `Identifier.resolveAgainst`, which refuses a path that leaves the root. Forced with `world.txt` of another world, a region file and a `.tmp` under `mod/caves/deep`, a text file beside them, and a link to a folder outside holding a region file: 34 files deleted, the 32 and the two nested; the text file, the link and the file outside stayed (`20261217-013508-lod-p3r7other`). Called outside the game, `resolveAgainst` gave `<root>/mod/caves/deep` and refused `mod:../../../outside`.
+- A `world.txt` of bytes that are not UTF-8 made reading it throw, and the world was then not kept at all, at every start. Now a `world.txt` that does not have the two lines Olivine writes is written again and the land kept, with one log line. Forced with such bytes: one line, 736 sections read, the file written again (`013410-lod-p3r7bad`). The `world.txt` of step 3, in milliseconds, is read the same way, and its land kept (`013429-lod-p3r7old`).
+- The folder's age was kept in milliseconds. The file system keeps a fraction, 1796417191.121534537 seconds for the bench world, which Java 25 reads as 1796417191000 ms; a Java that read the fraction would give another number, and every world's land would be deleted at the next start. It is kept in whole seconds now. A `world.txt` written by hand with `stat -f %B`'s seconds kept its land, with no log line (`013448-lod-p3r7sec`); a program outside the game gave 1796417191 seconds both with and without the fraction, and two different numbers in milliseconds.
 
 ### Flights
 
