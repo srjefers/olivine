@@ -7,6 +7,8 @@ import io.github.srjefers.olivine.game.FrameHooks;
 import io.github.srjefers.olivine.game.Hooks;
 import io.github.srjefers.olivine.game.LateScreenshots;
 import java.io.File;
+import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -205,8 +207,50 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	private long changeLongestCpuNs;
 	private long changeLongestLodNs;
 	private long changeLongestDrawableNs;
+	/**
+	 * The JVM's collectors, read at the end of every frame: the collections that ended since the frame before, and the
+	 * time the collectors give for them, in ms. G1's three beans count its pauses, the concurrent cycle's included.
+	 */
+	private final GarbageCollectorMXBean[] collectors = ManagementFactory.getGarbageCollectorMXBeans().toArray(new GarbageCollectorMXBean[0]);
+	private long lastGcCount;
+	private long lastGcMs;
+	/** What reading the collectors cost the render thread, over every frame, and the longest read. */
+	private long gcReadNs;
+	private long gcReadMaxNs;
+	private long gcReads;
+	/** The collections in the first 30 s in a world, and the frames they ended in. */
+	private int joinGcFrames;
+	private long joinGcCount;
+	private long joinGcMs;
+	/** Each late frame of the first 30 s: when, how long, the render thread's CPU, the LOD's part, the drawable's wait, collections, their ms. */
+	private static final int JOIN_LATE_KEPT = 64;
+	private final long[][] joinLateFrames = new long[JOIN_LATE_KEPT][7];
 
-	private BenchDriver() { }
+	private BenchDriver() {
+		this.readCollectors();
+	}
+
+	/** The collections that ended between the last two reads of the collectors, and their ms. */
+	private final long[] gcSinceLast = new long[2];
+
+	/** Reads the collectors' totals, keeps them, and puts what came since the read before in gcSinceLast. */
+	private void readCollectors() {
+		long start = System.nanoTime();
+		long count = 0L;
+		long ms = 0L;
+		for (GarbageCollectorMXBean collector : this.collectors) {
+			count += Math.max(0L, collector.getCollectionCount());
+			ms += Math.max(0L, collector.getCollectionTime());
+		}
+		long took = System.nanoTime() - start;
+		this.gcReadNs += took;
+		this.gcReadMaxNs = Math.max(this.gcReadMaxNs, took);
+		this.gcReads++;
+		this.gcSinceLast[0] = count - this.lastGcCount;
+		this.gcSinceLast[1] = ms - this.lastGcMs;
+		this.lastGcCount = count;
+		this.lastGcMs = ms;
+	}
 
 	public static void install() {
 		BenchDriver driver = new BenchDriver();
@@ -236,12 +280,30 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		long renderCpu = renderCpuNow - this.lastRenderCpuNs;
 		this.lastRenderCpuNs = renderCpuNow;
 		long drawableWait = drawableWaitNs.getAsLong();
+		this.readCollectors();
+		long gcCount = this.gcSinceLast[0];
+		long gcMs = this.gcSinceLast[1];
 		this.stillFrames++;
 		this.stillLodCpuNs += lodCpu;
 		if (this.joinWatchStartNs >= 0L) {
 			long frame = nowNs - this.lastFrameNs;
 			this.joinFrames++;
+			if (gcCount > 0L) {
+				this.joinGcFrames++;
+				this.joinGcCount += gcCount;
+				this.joinGcMs += gcMs;
+			}
 			if (frame > 16_667_000L) {
+				if (this.joinLate < JOIN_LATE_KEPT) {
+					long[] late = this.joinLateFrames[this.joinLate];
+					late[0] = nowNs - this.joinWatchStartNs;
+					late[1] = frame;
+					late[2] = renderCpu;
+					late[3] = lodCpu;
+					late[4] = drawableWait;
+					late[5] = gcCount;
+					late[6] = gcMs;
+				}
 				this.joinLate++;
 			}
 			if (frame > this.joinLongestNs) {
@@ -253,6 +315,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 				Olivine.LOG.info("The first {} s in the world: {} frames, {} over 16.7 ms, the longest {} ms at {} s; the LOD's longest on the render thread {} us",
 					JOIN_WATCH_NS / 1_000_000_000L, this.joinFrames, this.joinLate, String.format("%.2f", this.joinLongestNs / 1e6),
 					String.format("%.1f", this.joinLongestAtNs / 1e9), this.joinLodCpuMaxNs / 1000L);
+				this.logJoinLateFrames();
 				this.joinWatchStartNs = -1L;
 			}
 		}
@@ -298,6 +361,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			long committed = runtime.totalMemory();
 			this.lodValues[14] = committed - runtime.freeMemory();
 			this.lodValues[15] = committed;
+			this.lodValues[16] = gcCount;
+			this.lodValues[17] = gcMs;
 			this.log.setLod(this.lodValues);
 			this.log.setDisk(lodDiskBytes.getAsLong());
 			frameIndexSink.accept(this.log.count());
@@ -434,6 +499,28 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.to(Phase.ENTERING);
 	}
 
+	/** What the late frames of the first 30 s in a world were made of, one line each, and the collections in that time. */
+	private void logJoinLateFrames() {
+		int withGc = 0;
+		for (int i = 0; i < Math.min(this.joinLate, JOIN_LATE_KEPT); i++) {
+			long[] late = this.joinLateFrames[i];
+			if (late[5] > 0L) {
+				withGc++;
+			}
+			Olivine.LOG.info("Late frame {} of the first 30 s: at {} s, {} ms; render thread CPU {} us, the LOD {} us, drawable wait {} us; collections {}, {} ms",
+				i + 1, String.format("%.2f", late[0] / 1e9), String.format("%.2f", late[1] / 1e6), late[2] / 1000L, late[3] / 1000L,
+				late[4] / 1000L, late[5], late[6]);
+		}
+		Olivine.LOG.info("The first 30 s in the world: {} collections in {} frames, {} ms by the collectors; {} of the {} late frames had one. "
+				+ "Reading the collectors took {} ns a frame on average, {} us at most",
+			this.joinGcCount, this.joinGcFrames, this.joinGcMs, withGc, this.joinLate,
+			this.gcReads == 0L ? 0L : this.gcReadNs / this.gcReads, this.gcReadMaxNs / 1000L);
+		Runtime runtime = Runtime.getRuntime();
+		Olivine.LOG.info("After the first 30 s in the world: the process's footprint {} MB, the Java heap {} MB used of {} MB committed, Metal {} MB",
+			this.memory.footprintBytes() >> 20, (runtime.totalMemory() - runtime.freeMemory()) >> 20, runtime.totalMemory() >> 20,
+			metalBytes.getAsLong() >> 20);
+	}
+
 	/** Starts counting the frames of a change of world, and ends the count of the one before. */
 	private void startChangeWatch(String name) {
 		long now = System.nanoTime();
@@ -473,6 +560,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.joinLate = 0;
 		this.joinLongestNs = 0L;
 		this.joinLodCpuMaxNs = 0L;
+		this.joinGcFrames = 0;
+		this.joinGcCount = 0L;
+		this.joinGcMs = 0L;
 		if (this.reentering) {
 			// Back in the world a stop left: the stops go on after it.
 			this.reentering = false;
@@ -814,6 +904,13 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			.map(c -> c.getMetadata().getVersion().getFriendlyString()).orElse("?"));
 		header.put("java", Runtime.version().toString());
 		header.put("max_heap_bytes", Long.toString(Runtime.getRuntime().maxMemory()));
+		StringBuilder collectorNames = new StringBuilder();
+		for (GarbageCollectorMXBean collector : this.collectors) {
+			collectorNames.append(collectorNames.isEmpty() ? "" : ";").append(collector.getName());
+		}
+		header.put("collectors", collectorNames.toString());
+		header.put("collectors_read", "mean_ns=" + (this.gcReads == 0L ? 0L : this.gcReadNs / this.gcReads) + " max_ns=" + this.gcReadMaxNs
+			+ " reads=" + this.gcReads);
 		header.put("backend", device.backendName());
 		header.put("gpu", device.name());
 		header.put("driver", device.driverInfo());

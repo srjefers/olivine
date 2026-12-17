@@ -28,6 +28,7 @@ final class Scenes {
 			case "leave" -> leave();
 			case "still" -> still();
 			case "restart" -> restart();
+			case "join" -> join();
 			case "horizon" -> horizon();
 			case "look" -> look();
 			case "change" -> change();
@@ -159,6 +160,15 @@ final class Scenes {
 	 */
 	private static List<BenchDriver.Stop> restart() {
 		return List.of(new BenchDriver.Stop("view", Route.at(0), true));
+	}
+
+	/**
+	 * Joining and nothing else: without the lap, the camera stands where the route starts for 32 s once the chunks
+	 * there have settled, and the play ends. The log's lines on the first 30 s in the world give each late frame of
+	 * that time, and played with the LOD and without it, they say what joining costs.
+	 */
+	private static List<BenchDriver.Stop> join() {
+		return List.of(BenchDriver.Stop.standing("stand", Route.at(0), 32));
 	}
 
 	/**

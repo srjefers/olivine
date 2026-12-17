@@ -15,7 +15,8 @@ import java.util.Map;
  */
 final class FrameLog {
 	static final String[] LOD_COLUMNS = {"lod_bytes", "lod_mesh_bytes", "lod_dropped", "lod_asked", "lod_refused", "load_gpu_ns", "load_overlaps",
-		"ram_bytes", "ram_store_bytes", "ram_waiting_bytes", "reads", "evictions", "meshes", "no_land", "heap_used", "heap_committed"};
+		"ram_bytes", "ram_store_bytes", "ram_waiting_bytes", "reads", "evictions", "meshes", "no_land", "heap_used", "heap_committed",
+		"gc_count", "gc_ms"};
 
 	private final int capacity;
 	private final long[] timeNs;
@@ -32,7 +33,11 @@ final class FrameLog {
 	private final long[] renderCpuNs;
 	private final long[] drawableWaitNs;
 	private final long[] captureNs;
-	/** The LOD's own Metal bytes, its meshes' bytes, and its meshes dropped, asked for again and refused so far. */
+	/**
+	 * The LOD's own Metal bytes, its meshes' bytes, and its meshes dropped, asked for again and refused so far; then the
+	 * RAM cap's figures and the Java heap's. The last two are the frame's own: the collections that ended in it and the
+	 * time the collectors give for them, in ms.
+	 */
 	private final long[][] lod = new long[LOD_COLUMNS.length][];
 	private final int[] tick;
 	private final byte[] focused;
