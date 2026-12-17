@@ -119,7 +119,11 @@ public final class Lod {
 			long now = this.quads.capacityBytes() + GRID_BYTES;
 			if (now != this.counted) {
 				bufferBytes.addAndGet(now - this.counted);
+				boolean grew = now > this.counted;
 				this.counted = now;
+				if (grew) {
+					store.trim();
+				}
 			}
 		}
 	}
@@ -214,6 +218,8 @@ public final class Lod {
 				}
 				long counted = bytes;
 				loadBytes.addAndGet(counted);
+				// Counted in the LOD's RAM from now on, before the store takes it: the store makes room at once.
+				store.trim();
 				workers.addLoad(() -> {
 					try {
 						finishLoad(world.generation, key, start, spans);

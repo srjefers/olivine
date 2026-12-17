@@ -35,6 +35,8 @@ public final class LodStore {
 	public static final int MAX_GRID = gridSide(ChunkColumns.LEVELS - 1);
 	/** What {@link #sectionChunks} returns when a section it needs is not complete in memory. */
 	public static final int NOT_READ = -2;
+	/** The store stays at least this far under the RAM cap; see {@link #evict}. */
+	private static final long MIN_MARGIN = 2L << 20;
 	/** Heap bytes of a section's own object and map entry, besides its chunks' references. */
 	private static final long SECTION_BYTES = 96L;
 
@@ -162,6 +164,14 @@ public final class LodStore {
 		return true;
 	}
 
+	/**
+	 * Lets go of what is over the cap now. For the parts of the LOD's RAM that grow outside the store: the I/O
+	 * thread calls it when it hands over land it read, and a worker when its buffers grew. Not the render thread.
+	 */
+	public synchronized void trim() {
+		this.evict();
+	}
+
 	private Sec newSection(long key, boolean complete) {
 		Sec sec = new Sec();
 		sec.complete = complete;
@@ -200,10 +210,15 @@ public final class LodStore {
 		this.chunkLevels += sign;
 	}
 
-	/** Lets go of the sections used longest ago while the LOD's RAM is over the cap. The section used last stays. */
+	/**
+	 * Lets go of the sections used longest ago while the LOD's RAM is over the cap, less a margin. The section
+	 * used last stays. The margin covers what the rest can grow by before the store is next changed: the
+	 * renderer's list of land, which grows by a part each frame, and a worker's buffers.
+	 */
 	private void evict() {
 		long others = this.otherBytes.getAsLong();
-		while (this.bytes + others > this.cap && this.sections.size() > 1) {
+		long under = this.cap - Math.max(MIN_MARGIN, this.cap / 128L);
+		while (this.bytes + others > under && this.sections.size() > 1) {
 			long key = this.sections.firstLongKey();
 			Sec sec = this.sections.removeFirst();
 			int level = sectionLevel(key);
