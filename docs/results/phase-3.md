@@ -235,3 +235,58 @@ The reading found no queue without a bound: the reads asked are kept once each i
 - The disk cap acted only when a world was opened; no play passed it during a write.
 - Nothing was played on a server or with nothing written.
 - The 30-minute loop, the process's memory against the LOD off, and the polish of world and dimension change are sessions 3 and 4's.
+
+## Session 3, 2026-12-17: what the review found, and changes of world
+
+What the review of session 2's code found is fixed, and a change of world takes no lock of a worker's. Steps 13 to 20 and three changes to the benchmark on `jefers/phase-3-persistence`. Measured unless marked.
+
+### What the review found
+
+- **The trench (steps 13 and 20).** Each mesh now says how many chunks its section had, and a section above level 0 how many each quarter had. A section is split only where the mesh below has at least as many chunks as the section counted in that quarter; otherwise it is drawn whole. That is not a late mesh, so it does not hold the view incomplete. The first flight with step 13 alone (`20261217-032324-lod-s3e`, clean) drew coarse land near the camera in 113 of its recorded frames and in 5,995 frames of the play, against none and 418 to 427 in session 2's: while land is captured the finer mesh is often behind by chunks the game has just loaded, inside its own terrain, where nothing of the LOD is drawn, since a mesh of level 0 can wait for reads of empty files. So since step 20 a finer mesh with fewer chunks stops standing in only once the coarser mesh has been there 240 frames, 2 s at 120 frames a second; the coarser mesh is made again as chunks come, so while land is captured it stays younger than that. Where the disk cap left level 0 short, the trench shows for those 2 s after the coarser mesh comes, and then closes. `-Polivine.debug.anyCount=true` brings back the old rule, for pictures. On clones of the whole horizon without the 42 level-0 files that `20261217-021331-lod-s2h-disk620` lost, the scene `horizon` with the old rule and with the new: `run/screenshots/lod-s3-a1-before-view.png` has the trench at its left edge, as session 2's picture did, and `lod-s3-a1-after-view.png` has level 1 land there, water and grass, and a rock to the right that the old rule also left out. From 300 blocks up over the start, looking down to the west where the trench is widest, `lod-s3-a1-top-before-view.png` shows its cut sides and `lod-s3-a1-top-after-view.png` the land, with two thin walls left where the land the game captured meets the copies, as at the edge of any captured land. The runs are `20261217-030501-lod-s3-a1-before`, `030706-lod-s3-a1-after`, `030911-lod-s3-a1-top-before` and `030932-lod-s3-a1-top-after`, with step 13; the view was complete 5.2 to 5.7 s after entering in each. With step 20, `lod-s3-a1-after2-view.png` and `lod-s3-a1-top-after2-view.png` (`20261217-033101-lod-s3-a1-after2`, `033039-lod-s3-a1-top-after2`) show the same land as with step 13. The new scene `look` takes one picture from `-Polivine.bench.pose`.
+- **Locks in the frame (step 14).** The frame's check that the LOD is idle, the count of sections let go of and the benchmark's RAM columns took the store's lock or the lock of the meshes waiting for land. The store and those sets now publish their figures in volatile fields, written under their locks, and the render thread reads only those. `LodStore`'s comment says so again, and is true.
+- **The RAM over the cap (step 15).** The store lets go of sections until the LOD's RAM is a margin under the cap, 1/128 of it and at least 2 MB, for the renderer's list of land, which grows a part each frame. Land the I/O thread has read, and a worker's buffers that grew, are counted before the store takes them, so they now make the store trim at once.
+- **Small ones (step 16).** A region file's name takes nine digits at most, so a stray name is not taken; a folder that cannot be read or a file gone during a walk is passed over; a file that cannot be deleted costs only itself; closing the oldest open file blames that file. None of these was forced in a play.
+
+### A change of world
+
+**On the render thread (step 17).** The old world's requests for meshes, its sets of meshes waiting for land and its store are put aside whole and new ones put in their place, so nothing is emptied under a lock a worker can hold; what a worker still does for the old world is refused by its generation. The store's land for the debug check of the files is taken on the I/O thread. Chunks that unload while they wait for their light are copied within the frame's budget, and those past it are not kept. A worker no longer keeps the last chunk's light layers, and a mesh clears its grid when its section has no land (finding H). The log gives each change's time:
+
+| Change, a whole horizon held | Render thread | Of it, the renderer letting go of its meshes |
+|---|---|---|
+| Overworld to the End, the Nether or the title | 0.97 to 1.58 ms | 0.95 to 1.43 ms, for 3,445 to 3,743 meshes, and for 372 one second after joining, with the 17,520 sections of the files' list known |
+| Into a world, or from a world without meshes | 0.04 to 0.84 ms | under 0.1 ms; opening the files is up to 0.8 ms of it |
+
+Putting the old work aside took 5 to 83 µs. The renderer's part grows with the sections it knows and the meshes it holds, which the files' list and the VRAM cap bound; it was not made smaller.
+
+**What a change costs the player.** The scene `change` goes from where the route starts to the End and back, to the Nether and back, and out to the title and in again, with a picture after each once all is drawn. A stop that changes the world starts a count of its frames until the next such stop. Two plays over a clone of the whole horizon and two with the LOD off, frames over 16.7 ms and the longest:
+
+| Change | With the LOD | Without it |
+|---|---|---|
+| Joining after a restart, first 30 s | 9, 28.4 ms; 6, 120.3 ms | 4, 31.4 ms; 4, 38.4 ms |
+| To the End, 20 s | 2, 21.9 ms; 0, 15.1 ms | 0, 16.0 ms; 1, 21.9 ms |
+| Back from the End | 1, 23.7 ms; 1, 28.9 ms | 0, 12.5 ms; 1, 21.7 ms |
+| To the Nether | 2, 25.2 ms; 1, 20.4 ms | 1, 21.3 ms; 1, 28.8 ms |
+| Back from the Nether | 2, 18.4 ms; 1, 18.6 ms | 1, 26.1 ms; 1, 24.2 ms |
+| Out to the title and in again, 24 s | 334, 182 ms | 461, 187 ms |
+
+The runs are `20261217-031249-lod-s3-change`, `031908-lod-s3-change2`, `031459-baseline` and `032118-baseline`; the first pair has no line for the title, which the count then missed. Back in the Overworld the horizon was complete 4.6 to 4.7 s after arriving from the End, 5.9 to 6.0 s from the Nether and 4.7 to 4.8 s after entering from the title, and 5.6 to 5.7 s after joining; the End, with no land kept, at once. Over a change, the LOD adds no late frame that the game alone does not have, give or take one, in either direction. Joining after a restart it adds 2 to 5 frames over 16.7 ms in the first 30 s, while it reads about 4,800 sections: the LOD's longest frame on the render thread there was 3.4 and 3.6 ms, and what the rest of those frames is made of the counts do not say. The longest, 120 ms, is the first frame in the world, which session 2 already saw in flights from an empty store. The title screen's frames are late with the LOD and without it.
+
+**Leaving in the middle (step 18).** The scene `hops` (`20261217-031745-lod-s3-hops`) goes to the End and back one second after joining a whole horizon, while it is being read; then makes four changes in one tick, End and Overworld twice; then leaves and enters again. Every change was answered, the view was complete 4.5, 4.3 and 4.7 s after each return, and at the title the log said: no mesh, build or load waiting, no mesh waiting for land or its turn, none asked for and not come, the store empty and nothing waiting to be written. The RAM counted was then 1,331 KB, of which 273 KB was the closed world's list of land, still counted: step 18 counts only the worlds still open, and the next play counted 1,058 KB, the workers' buffers alone (`031908-lod-s3-change2`). No End block is in the Overworld's files after these plays, and the End's files hold 82 sections with no land; the Nether is never captured. A write running and the files being listed were not caught in the act: with nothing queued, the I/O thread closed each world in 0 to 3 ms.
+
+**The I/O thread's order (B3), chunks waiting for their light (B5) and an unlit copy (B6)** were not changed. No play had a change with chunks waiting to be built: every close took 0 to 3 ms, so the new world's files were listed at once. No play left a world with chunks waiting for their light; the log now gives that number, and how many chunks were copied, or not, as they unloaded. All three are under "Open" in STATUS.md.
+
+### Flights
+
+On the final code, with the benchmark's defaults, beside session 2's: two from an empty store and one over a clone of the whole horizon. All clean, at 120 frames per second.
+
+| Measure | From an empty store | Session 2 | Over a whole horizon | Session 2 |
+|---|---|---|---|---|
+| Frame time, median and p99 | 8.245 to 8.251, 9.487 to 9.494 ms | 8.226 to 8.246, 9.488 to 9.489 ms | 8.296, 9.519 ms | 8.292, 9.523 to 9.525 ms |
+| Hitches | 1, 1 | 0, 0 | 8 | 10, 12 |
+| The LOD on the render thread, median | 0.059 to 0.060 ms | 0.059 to 0.060 ms | 0.139 ms | 0.134 to 0.137 ms |
+| The pass on the GPU, median | 1.752 to 1.775 ms | 1.754 to 1.773 ms | 2.945 ms | 2.587 to 2.741 ms |
+| The RAM counted, largest in any recorded frame | 110.0 and 110.1 MB | 110.0 MB | 508.0 MB, under the cap of 512 | 512.7 MB |
+| Recorded frames with a section held back, or coarse land near the camera | none, none | none, none | none, none | none, none |
+| Frames of the play with one held back; with coarse land near | 547 and 541; 509 and 450 | 445 and 492; 418 and 427 | 655; 578 | 703 and 760; 624 and 700 |
+
+The runs are `20261217-033306` and `033657-lod-s3e`, and `034049-lod-s3fh`; session 2's are `022614` and `023358-lod-s2e`, and `023006` and `023749-lod-s2fh`. The counts of the play are those of the lap before the measured part, where land is new; there they are a little higher than session 2's, and whether that is step 20 or the spread of the lap, two flights cannot tell. With step 13 alone the flight `032324-lod-s3e` had coarse land near the camera in 113 recorded frames and 5,995 of the play, which step 20 answers. `032715-lod-s3e` was stopped in the middle to make step 20, and does not count. Over the whole horizon the pass's GPU time is higher than session 2's, 2.945 ms against 2.587 to 2.741, with the GPU paced at its lowest clock, where one flight differs from the next by that much; the render thread's 0.139 ms is within 0.002 ms of session 2's highest. The RAM counted stayed under the cap in every frame of all three flights.

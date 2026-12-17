@@ -93,6 +93,8 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 
 **Phase 3, session 2 is done** (2026-12-17). The LOD reads land from its files as it needs it, and stays under a RAM cap of 512 MB and a disk cap of 2 GB per world. Over a whole horizon of 4,096 blocks the view is complete about 5.7 seconds after joining, and the land drawn is the same at RAM caps of 48 MB, 512 MB and 4 GB. What it built and measured is in [results/phase-3.md](results/phase-3.md).
 
+**Phase 3, session 3 is done** (2026-12-17). Where the finest level holds only part of a section's land, the coarser section is drawn whole, so the trench the disk cap could leave is gone. The render thread takes no lock of a worker's in a frame or at a change of world, a change takes it 1.0 to 1.6 ms with a whole horizon held, and over a change the LOD adds no late frame that the game alone does not have, give or take one. What it built and measured is in [results/phase-3.md](results/phase-3.md).
+
 ## Fixes before phase 2
 
 Decided 2026-12-09, from the review of 2026-12-07. The findings are in [results/review-2026-12-07.md](results/review-2026-12-07.md), and the numbers below are its numbers. Results go to `results/fixes-before-phase-2.md`.
