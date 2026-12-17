@@ -448,8 +448,17 @@ public final class DiskIo {
 	}
 
 	private void readSection(World world, int level, int sx, int sz) throws IOException {
-		RegionFile file = this.region(world, level, Math.floorDiv(sx, RegionFile.ALONG), Math.floorDiv(sz, RegionFile.ALONG));
-		// Opened already by the listing, so this does not fail here.
+		RegionFile file;
+		try {
+			// Opened again when more files than are kept open were listed.
+			file = this.region(world, level, Math.floorDiv(sx, RegionFile.ALONG), Math.floorDiv(sz, RegionFile.ALONG));
+		} catch (IOException e) {
+			world.damaged++;
+			if (world.reported.add(RegionFile.name(level, Math.floorDiv(sx, RegionFile.ALONG), Math.floorDiv(sz, RegionFile.ALONG)))) {
+				Olivine.LOG.warn("Olivine: a file of {} cannot be opened again: {}; its land is not read, the rest is", world.folder, describe(e));
+			}
+			return;
+		}
 		long start = System.nanoTime();
 		SectionCodec.Section section;
 		try {

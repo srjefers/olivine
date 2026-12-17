@@ -329,9 +329,9 @@ public final class RegionFile implements Closeable {
 		ThreadRules.offRenderThread("compacting a region file");
 		Path temporary = this.path.resolveSibling(this.path.getFileName() + ".tmp");
 		int[] newOffset = new int[SECTIONS];
+		long at = HEADER;
 		try (FileChannel out = FileChannel.open(temporary,
 			StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-			long at = HEADER;
 			for (int i = 0; i < SECTIONS; i++) {
 				if (this.offset[i] == 0) {
 					continue;
@@ -355,11 +355,11 @@ public final class RegionFile implements Closeable {
 			writeFully(out, header, 0L);
 			// On disk before it takes the old file's name, so that a crash leaves one whole file or the other.
 			out.force(true);
-			this.size = at;
 		}
 		this.channel.close();
 		Files.move(temporary, this.path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 		this.channel = FileChannel.open(this.path, StandardOpenOption.READ, StandardOpenOption.WRITE);
+		this.size = at;
 		System.arraycopy(newOffset, 0, this.offset, 0, SECTIONS);
 		this.compactions++;
 	}
