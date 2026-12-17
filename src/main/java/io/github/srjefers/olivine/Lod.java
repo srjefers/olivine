@@ -60,7 +60,7 @@ import net.minecraft.world.level.storage.LevelResource;
  * waits for the I/O thread to read it: the section and the four beside it,
  * whose edges its side faces look at.
  *
- * <p>Everything the LOD keeps in RAM stays under a cap, 512 MB by default:
+ * <p>Everything the LOD keeps in RAM stays under a cap, 128 MB by default:
  * the store lets go of the sections used longest ago, which are on disk or
  * wait to be written.
  */
@@ -78,10 +78,12 @@ public final class Lod {
 	private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
 
 	/**
-	 * The RAM cap, in MB: what the LOD keeps on the heap, the store and everything around it. The player's
-	 * setting comes with the others; until then {@code -Dolivine.debug.ramCap=n} stands in for it.
+	 * The RAM cap, in MB: what the LOD keeps on the heap, the store and everything around it. A larger cap draws
+	 * nothing more, since land let go of is read again when a mesh needs it, and the heap it fills is what the
+	 * collector goes through, whose pauses then become late frames. The player's setting comes with the others;
+	 * until then {@code -Dolivine.debug.ramCap=n} stands in for it.
 	 */
-	public static final long RAM_CAP = Math.max(32L, Long.getLong("olivine.debug.ramCap", 512L)) << 20;
+	public static final long RAM_CAP = Math.max(32L, Long.getLong("olivine.debug.ramCap", 128L)) << 20;
 	/**
 	 * Chunks waiting to be written may take up to half the RAM cap; past it a chunk is kept in memory only, and
 	 * the cap can let go of it. They are written long before, at an eighth of that, so this is reached only when
