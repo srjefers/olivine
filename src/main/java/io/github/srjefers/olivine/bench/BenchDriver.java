@@ -201,6 +201,10 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	private long changeLongestNs;
 	private long changeLongestAtNs;
 	private long changeLodCpuMaxNs;
+	/** Of the longest frame of the change: the render thread's CPU time, the LOD's part of it, the wait for the drawable. */
+	private long changeLongestCpuNs;
+	private long changeLongestLodNs;
+	private long changeLongestDrawableNs;
 
 	private BenchDriver() { }
 
@@ -261,6 +265,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			if (frame > this.changeLongestNs) {
 				this.changeLongestNs = frame;
 				this.changeLongestAtNs = nowNs - this.changeStartNs;
+				this.changeLongestCpuNs = renderCpu;
+				this.changeLongestLodNs = lodCpu;
+				this.changeLongestDrawableNs = drawableWait;
 			}
 			this.changeLodCpuMaxNs = Math.max(this.changeLodCpuMaxNs, lodCpu);
 			if (nowNs - this.changeStartNs >= JOIN_WATCH_NS) {
@@ -443,9 +450,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	}
 
 	private void endChangeWatch(long now) {
-		Olivine.LOG.info("After the change at stop {}: {} frames in {} s, {} over 16.7 ms, the longest {} ms at {} s; the LOD's longest on the render thread {} us",
+		Olivine.LOG.info("After the change at stop {}: {} frames in {} s, {} over 16.7 ms, the longest {} ms at {} s (render thread CPU {} us, "
+				+ "the LOD's part {} us, drawable wait {} us); the LOD's longest on the render thread {} us",
 			this.changeName, this.changeFrames, String.format("%.1f", (now - this.changeStartNs) / 1e9), this.changeLate,
-			String.format("%.2f", this.changeLongestNs / 1e6), String.format("%.1f", this.changeLongestAtNs / 1e9), this.changeLodCpuMaxNs / 1000L);
+			String.format("%.2f", this.changeLongestNs / 1e6), String.format("%.1f", this.changeLongestAtNs / 1e9), this.changeLongestCpuNs / 1000L,
+			this.changeLongestLodNs / 1000L, this.changeLongestDrawableNs / 1000L, this.changeLodCpuMaxNs / 1000L);
 		this.changeStartNs = -1L;
 	}
 
@@ -564,6 +573,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	private void takeShots(Minecraft mc) {
 		if (this.stopIndex >= this.stops.size()) {
+			if (this.changeStartNs >= 0L) {
+				this.endChangeWatch(System.nanoTime());
+			}
 			Olivine.LOG.info("BENCH SHOTS DONE: {} screenshots, {} put off to the end of their frame",
 				this.stops.size(), LateScreenshots.putOffCount());
 			this.to(Phase.FINISHING);
