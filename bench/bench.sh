@@ -146,7 +146,7 @@ shots|run|scene)
 		pmset -g | grep -E 'lowpowermode|powermode' || true
 		system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Resolution|Refresh|ProMotion|UI Looks like' || true
 		"$JAVA_HOME/bin/java" -version 2>&1 | head -1
-		echo "lod store at start: $store_state, $(du -sk "$STORE" 2>/dev/null | cut -f1 || echo 0) KB"
+		echo "lod store at start: $store_state, $( [ -d "$STORE" ] && du -sk "$STORE" | cut -f1 || echo 0) KB"
 	} > "$RESULTS/$stamp-$variant.env.txt" 2>&1
 	game "$RESULTS/$stamp-$variant.log" -Polivine.bench.mode=$mode -Polivine.bench.variant=$variant \
 		-Polivine.bench.world=$WORLD -Polivine.bench.out=$out "${props[@]}" "$@"
