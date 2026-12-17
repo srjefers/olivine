@@ -134,6 +134,10 @@ public final class Lod {
 	private static final Map<Long, Set<Long>> waiters = new java.util.HashMap<>();
 	private static final Set<Long> parkedForReads = new java.util.HashSet<>();
 	private static final java.util.LinkedHashSet<Long> deferred = new java.util.LinkedHashSet<>();
+	/** The sizes of the three sets above, published under parkLock for the render thread, which never takes it. */
+	private static volatile int parkedNow;
+	private static volatile int deferredNow;
+	private static volatile int readingNow;
 	private static final AtomicLong readsAsked = new AtomicLong();
 	private static final AtomicLong goneAnswers = new AtomicLong();
 	private static final AtomicLong generation = new AtomicLong();
@@ -323,6 +327,7 @@ public final class Lod {
 			waiters.clear();
 			parkedForReads.clear();
 			deferred.clear();
+			publishParked();
 		}
 		Long2ObjectOpenHashMap<ChunkColumns> old = store.clear(next, false, DiskIo.dumping());
 		diskForWorkers = null;
@@ -455,12 +460,16 @@ public final class Lod {
 			FIRST_MESHES, slowestLaterMesh, io.summary());
 	}
 
-	/** True when no chunk waits to be copied, built, read from the files or meshed. Main thread. */
+	/** Publishes the sizes of the sets of meshes that wait for land. Under parkLock. */
+	private static void publishParked() {
+		parkedNow = parkedForReads.size();
+		deferredNow = deferred.size();
+		readingNow = reading.size();
+	}
+
+	/** True when no chunk waits to be copied, built, read from the files or meshed. Main thread; takes no lock. */
 	private static boolean idle() {
-		boolean noneWaiting;
-		synchronized (parkLock) {
-			noneWaiting = parkedForReads.isEmpty() && deferred.isEmpty() && reading.isEmpty();
-		}
+		boolean noneWaiting = parkedNow == 0 && deferredNow == 0 && readingNow == 0;
 		return capture.waiting() == 0 && workers.waitingBuilds() == 0 && workers.waitingMeshes() == 0 && parked.isEmpty()
 			&& workers.waitingLoads() == 0 && noneWaiting && (disk == null || !disk.loading());
 	}
@@ -515,12 +524,6 @@ public final class Lod {
 	/** The RAM cap and what it counts, for the log. Any thread. */
 	private static String ramNow() {
 		LodRenderer r = renderer;
-		int parkedNow;
-		int deferredNow;
-		synchronized (parkLock) {
-			parkedNow = parkedForReads.size();
-			deferredNow = deferred.size();
-		}
 		return "RAM cap " + (RAM_CAP >> 20) + " MB, counted " + (ramBytes() >> 10) + " KB: store " + (store.bytes() >> 10)
 			+ " KB, waiting to be written " + (io.waitingBytes() >> 10) + " KB, read and not stored " + (loadBytes.get() >> 10)
 			+ " KB, lists of land " + ((io.indexBytes() + (r == null ? 0L : r.indexBytes())) >> 10) + " KB, workers' buffers "
@@ -617,6 +620,7 @@ public final class Lod {
 			}
 			reading.remove(key);
 			woken = waiters.remove(key);
+			publishParked();
 		}
 		if (woken != null) {
 			for (Long mesh : woken) {
@@ -639,6 +643,7 @@ public final class Lod {
 			}
 			if (!parkedForReads.contains(sectionKey) && parkedForReads.size() >= MAX_PARKED) {
 				deferred.add(sectionKey);
+				publishParked();
 				return;
 			}
 			parkedForReads.add(sectionKey);
@@ -649,6 +654,7 @@ public final class Lod {
 					toRead.add(key);
 				}
 			}
+			publishParked();
 		}
 		if (world == null || world.generation != generation.get()) {
 			return;
@@ -672,6 +678,7 @@ public final class Lod {
 				next = it.next();
 				it.remove();
 			}
+			publishParked();
 		}
 		if (next != null) {
 			workers.requestMesh(next);

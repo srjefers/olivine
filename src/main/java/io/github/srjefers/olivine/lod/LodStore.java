@@ -12,8 +12,9 @@ import java.util.function.LongSupplier;
  * <p>The unit that is meshed and drawn is the section: 64 x 64 columns of
  * one level. At level 0 that is 4 x 4 chunks, and each level above doubles
  * the side, up to 64 x 64 chunks at level 4. Worker threads and the I/O
- * thread only: the render thread never comes here, so it never waits for
- * this lock.
+ * thread only: the render thread never takes this lock, so it never waits
+ * for a worker. The figures the render thread reads for the log and the
+ * benchmark are published in volatile fields, written under the lock.
  *
  * <p>The store holds what fits under the RAM cap, and lets go of the
  * section used longest ago when it is over. A section comes from the chunks
@@ -48,16 +49,17 @@ public final class LodStore {
 
 	/** In the order of use: the first was used longest ago. */
 	private Long2ObjectLinkedOpenHashMap<Sec> sections = new Long2ObjectLinkedOpenHashMap<>();
-	private long bytes;
-	private long coarseBytes;
-	private long spans;
-	private int chunkLevels;
+	private volatile long bytes;
+	private volatile long coarseBytes;
+	private volatile long spans;
+	private volatile int chunkLevels;
+	private volatile int sectionsHeld;
 	/** Counts worlds: work for an older one is refused. */
 	private long generation;
 	/** Whether this world has files to read from; without them a section not in memory has no land. */
 	private boolean hasFiles;
-	private long evictions;
-	private long evictedBytes;
+	private volatile long evictions;
+	private volatile long evictedBytes;
 	/** The RAM cap, in bytes, and the bytes the rest of the LOD keeps in RAM besides the store. */
 	private final long cap;
 	private final LongSupplier otherBytes;
@@ -166,6 +168,7 @@ public final class LodStore {
 		sec.bytes = SECTION_BYTES;
 		this.bytes += SECTION_BYTES;
 		this.sections.putAndMoveToLast(key, sec);
+		this.sectionsHeld = this.sections.size();
 		return sec;
 	}
 
@@ -215,6 +218,7 @@ public final class LodStore {
 			this.bytes -= sec.bytes;
 			this.evictions++;
 		}
+		this.sectionsHeld = this.sections.size();
 	}
 
 	/**
@@ -329,6 +333,7 @@ public final class LodStore {
 		this.coarseBytes = 0L;
 		this.spans = 0L;
 		this.chunkLevels = 0;
+		this.sectionsHeld = 0;
 		this.generation = newGeneration;
 		this.hasFiles = newHasFiles;
 		return old;
@@ -361,36 +366,38 @@ public final class LodStore {
 		return out;
 	}
 
+	// The figures below take no lock: any thread, the render thread included, reads what the last change published.
+
 	/** Chunk levels held, each chunk counted once for each level of it in memory. */
-	public synchronized int chunkLevelCount() {
+	public int chunkLevelCount() {
 		return this.chunkLevels;
 	}
 
-	public synchronized int sectionCount() {
-		return this.sections.size();
+	public int sectionCount() {
+		return this.sectionsHeld;
 	}
 
 	/** Spans of level 0. */
-	public synchronized long spanCount() {
+	public long spanCount() {
 		return this.spans;
 	}
 
 	/** Heap bytes of the store: the sections' objects and every level of the columns they hold. */
-	public synchronized long bytes() {
+	public long bytes() {
 		return this.bytes;
 	}
 
 	/** The part of the columns' bytes that the levels above 0 take. */
-	public synchronized long coarseBytes() {
+	public long coarseBytes() {
 		return this.coarseBytes;
 	}
 
 	/** Sections let go of at the cap since the game started, and their bytes. */
-	public synchronized long evictions() {
+	public long evictions() {
 		return this.evictions;
 	}
 
-	public synchronized long evictedBytes() {
+	public long evictedBytes() {
 		return this.evictedBytes;
 	}
 
