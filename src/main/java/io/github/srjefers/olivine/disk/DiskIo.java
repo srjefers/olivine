@@ -13,6 +13,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
+import java.nio.file.FileSystemException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -136,7 +137,8 @@ public final class DiskIo {
 		private final LongOpenHashSet onDisk = new LongOpenHashSet();
 		long readsServed;
 		long readsNone;
-
+		/** Files that could not be opened or written this play: their land is not written, the rest is. */
+		final Set<String> unwritable = new HashSet<>();
 		/** Sections the files held when the world was opened. */
 		long listed;
 		private final Set<String> reported = new HashSet<>();
@@ -740,8 +742,19 @@ public final class DiskIo {
 				int along = SectionCodec.along(level);
 				int sx = Math.floorDiv(list.get(0).chunkX, along);
 				int sz = Math.floorDiv(list.get(0).chunkZ, along);
-				if (this.writeSection(world, level, sx, sz, list)) {
-					world.onDisk.add(LodStore.sectionKey(level, sx, sz));
+				String name = RegionFile.name(level, Math.floorDiv(sx, RegionFile.ALONG), Math.floorDiv(sz, RegionFile.ALONG));
+				if (world.unwritable.contains(name)) {
+					continue;
+				}
+				try {
+					if (this.writeSection(world, level, sx, sz, list)) {
+						world.onDisk.add(LodStore.sectionKey(level, sx, sz));
+					}
+				} catch (FileSystemException e) {
+					// This one file cannot be opened or written, as when it can only be read: its land is lost, the rest is written.
+					world.unwritable.add(name);
+					world.skipped++;
+					Olivine.LOG.warn("Olivine: {} in {} cannot be written: {}; its land is not kept, the rest is", name, world.folder, describe(e));
 				}
 				// Land asked for does not wait for the rest of the write.
 				this.serveReads(world);

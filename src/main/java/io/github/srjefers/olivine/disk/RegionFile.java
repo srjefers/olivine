@@ -90,6 +90,8 @@ public final class RegionFile implements Closeable {
 	/** Entries that pointed outside the file when it was opened, as in a file cut short; their sections are lost. */
 	private int lost;
 	public long compactions;
+	/** Copies without the unused bytes that failed, as on a full disk; after one the file is not copied again while open. */
+	public long compactFailures;
 
 	private RegionFile(Path path, int level, int regionX, int regionZ, int lowestY) {
 		this.path = path;
@@ -307,7 +309,7 @@ public final class RegionFile implements Closeable {
 		this.raw[index] = section.length;
 		this.crc[index] = (int) check.getValue();
 		this.used += length;
-		if (this.size - HEADER - this.used > Math.max(this.used / 2, COMPACT_FROM)) {
+		if (this.compactFailures == 0L && this.size - HEADER - this.used > Math.max(this.used / 2, COMPACT_FROM)) {
 			this.compact();
 		}
 		return this.size - before;
@@ -329,11 +331,40 @@ public final class RegionFile implements Closeable {
 		}
 	}
 
-	/** Copies the used blocks to a new file, which then replaces this one. */
+	/**
+	 * Copies the used blocks to a new file, which then replaces this one. If
+	 * the copy fails, as on a full disk, the copy is deleted and the file goes
+	 * on as it was, unused bytes and all: it is whole.
+	 */
 	private void compact() throws IOException {
 		ThreadRules.offRenderThread("compacting a region file");
 		Path temporary = this.path.resolveSibling(this.path.getFileName() + ".tmp");
 		int[] newOffset = new int[SECTIONS];
+		long at = HEADER;
+		try {
+			at = this.copyTo(temporary, newOffset);
+		} catch (IOException e) {
+			this.compactFailures++;
+			Files.deleteIfExists(temporary);
+			return;
+		}
+		this.channel.close();
+		try {
+			Files.move(temporary, this.path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+		} catch (IOException e) {
+			this.compactFailures++;
+			this.channel = FileChannel.open(this.path, StandardOpenOption.READ, StandardOpenOption.WRITE);
+			Files.deleteIfExists(temporary);
+			return;
+		}
+		this.channel = FileChannel.open(this.path, StandardOpenOption.READ, StandardOpenOption.WRITE);
+		this.size = at;
+		System.arraycopy(newOffset, 0, this.offset, 0, SECTIONS);
+		this.compactions++;
+	}
+
+	/** Writes the used blocks to another file, forced to disk, and returns its length. */
+	private long copyTo(Path temporary, int[] newOffset) throws IOException {
 		long at = HEADER;
 		try (FileChannel out = FileChannel.open(temporary,
 			StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
@@ -361,12 +392,7 @@ public final class RegionFile implements Closeable {
 			// On disk before it takes the old file's name, so that a crash leaves one whole file or the other.
 			out.force(true);
 		}
-		this.channel.close();
-		Files.move(temporary, this.path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-		this.channel = FileChannel.open(this.path, StandardOpenOption.READ, StandardOpenOption.WRITE);
-		this.size = at;
-		System.arraycopy(newOffset, 0, this.offset, 0, SECTIONS);
-		this.compactions++;
+		return at;
 	}
 
 	@Override
