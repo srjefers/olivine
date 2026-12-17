@@ -7,6 +7,7 @@ import io.github.srjefers.olivine.lod.ChunkColumns;
 import io.github.srjefers.olivine.lod.LodStore;
 import io.github.srjefers.olivine.lod.Spans;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -31,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
@@ -43,8 +45,10 @@ import java.util.regex.Pattern;
  * <p>The render thread only posts messages, to a queue that takes no lock:
  * a world opened, a world closed, the game quitting. It never waits for
  * this thread. Workers hand it the chunks they built through each world's
- * own map of chunks to write, and this thread hands land it read to the
- * workers as loads, which they put into the store.
+ * own map of chunks to write, and ask it for sections to read, which it
+ * hands back to the workers as loads, which they put into the store. Reads
+ * come before writes, and between the sections of a write, so that land
+ * needed now does not wait behind a write.
  *
  * <p>Each world and dimension has its own {@link World}, with its own
  * folder and its own chunks to write, so land is only ever written to the
@@ -55,14 +59,22 @@ import java.util.regex.Pattern;
 public final class DiskIo {
 	/** Chunks waiting to be written go to disk this often. */
 	public static final long WRITE_EVERY_NS = 5_000_000_000L;
-	/** At this many chunks waiting, they are written at once. */
+	/** At this many chunks waiting, or half the bytes allowed, they are written at once. */
 	private static final int WRITE_AT = 4_096;
-	/** Beyond this many chunks waiting, a chunk is not kept for writing; its land stays in memory for this play only. */
-	private static final int MAX_WAITING = 32_768;
+	/**
+	 * The chunks waiting are written as soon as they take this share of their limit, reads or not. The limit is
+	 * far above what a write leaves waiting, so that a chunk is dropped from the writes only when the disk cannot
+	 * keep up at all.
+	 */
+	private static final int WRITE_SHARE = 8;
+	/** Sections of the list of land handed to the renderer at once. */
+	private static final int INDEX_BATCH = 4_096;
+	/** Heap bytes of one entry of the set of sections the files hold. */
+	private static final long INDEX_ENTRY_BYTES = 16L;
 	/** The I/O thread stops reading while this many loads wait for a worker. */
 	private static final int MAX_LOADS_WAITING = 64;
 	/** Region files kept open at once, per world. */
-	private static final int OPEN_FILES = 32;
+	private static final int OPEN_FILES = 64;
 	/** How long closing a world waits for the builds of its last chunks. */
 	private static final long BUILDS_WAIT_NS = 5_000_000_000L;
 	private static final Pattern FILE = Pattern.compile("l([0-4])\\.(-?\\d+)\\.(-?\\d+)\\.olr");
@@ -70,10 +82,16 @@ public final class DiskIo {
 	/** The form of world.txt as written; anything else is a damaged file. */
 	private static final Pattern IDENTITY_FORM = Pattern.compile("seed=-?\\d{1,19}\nsave-folder-created-seconds=-?\\d{1,19}\n");
 
-	/** Where the land read goes: the workers, through their loads. */
+	/** Where the land read goes: the workers, through their loads, and the renderer, through the list of land there is. */
 	public interface Sink {
-		/** Hands over one section read from the files; its spans hold the game's numbers for the states. */
-		void loaded(World world, SectionCodec.Section section);
+		/**
+		 * Hands over one section that was asked for, with the chunks waiting to be written laid over what the
+		 * files hold; its spans hold the game's numbers for the states. Null arrays: there is no land there.
+		 */
+		void loaded(World world, long key, short[][] start, long[][] spans);
+
+		/** Hands over part of the list of sections the files hold, with each one's length before compression. */
+		void indexed(World world, long[] keys, int[] rawBytes);
 
 		/** Loads that wait for a worker. */
 		int waitingLoads();
@@ -90,8 +108,18 @@ public final class DiskIo {
 		public final long generation;
 		final int startX;
 		final int startZ;
-		/** Chunks built and not written yet, by chunk; a newer build of a chunk replaces the one waiting. Workers add, the I/O thread takes. */
+		/**
+		 * Chunks built and not written yet, by chunk; a newer build of a chunk replaces the one waiting. Workers add,
+		 * the I/O thread takes a chunk out once it is written, and lays these over the sections it reads.
+		 */
 		final ConcurrentHashMap<Long, ChunkColumns> waiting = new ConcurrentHashMap<>();
+		/** Heap bytes of the chunks waiting, and the most they may take: past it a chunk is not kept for writing. */
+		public final AtomicLong waitingBytes = new AtomicLong();
+		final long maxWaitingBytes;
+		/** The same bytes over every world, as the RAM cap counts them. */
+		private final AtomicLong allWaitingBytes;
+		/** Sections asked for by the workers, by key. */
+		final ConcurrentLinkedQueue<Long> reads = new ConcurrentLinkedQueue<>();
 		/** Snapshots of this world queued or being built. Closing waits for them, so that the last chunks are written too. */
 		public final AtomicInteger builds = new AtomicInteger();
 		/** False once a write failed: nothing more is kept for writing in this play. */
@@ -104,6 +132,13 @@ public final class DiskIo {
 
 		// The I/O thread's own.
 		private final LinkedHashMap<String, RegionFile> files = new LinkedHashMap<>(16, 0.75F, true);
+		/** Every section the files hold, by key; kept as sections are written and files deleted. */
+		private final LongOpenHashSet onDisk = new LongOpenHashSet();
+		long readsServed;
+		long readsNone;
+
+		/** Sections the files held when the world was opened. */
+		long listed;
 		private final Set<String> reported = new HashSet<>();
 		long diskBytes;
 		long sectionsRead;
@@ -119,7 +154,10 @@ public final class DiskIo {
 		long damaged;
 		long skipped;
 
-		World(String saveName, Path saveFolder, Path root, Path folder, long seed, int lowestY, long generation, int startX, int startZ) {
+		World(String saveName, Path saveFolder, Path root, Path folder, long seed, int lowestY, long generation, int startX, int startZ,
+			long maxWaitingBytes, AtomicLong allWaitingBytes) {
+			this.maxWaitingBytes = maxWaitingBytes;
+			this.allWaitingBytes = allWaitingBytes;
 			this.saveName = saveName;
 			this.saveFolder = saveFolder;
 			this.root = root;
@@ -136,13 +174,26 @@ public final class DiskIo {
 			if (!this.writing) {
 				return;
 			}
-			if (this.waiting.size() >= MAX_WAITING) {
+			if (this.waitingBytes.get() >= this.maxWaitingBytes) {
 				if (this.dropped.getAndIncrement() == 0) {
-					Olivine.LOG.warn("Olivine: {} chunks wait to be written; more are kept in memory only", MAX_WAITING);
+					Olivine.LOG.warn("Olivine: {} chunks, {} KB, wait to be written, and the disk does not keep up; more are kept in memory only, "
+							+ "and lost for this play if the RAM cap lets go of them",
+						this.waiting.size(), this.waitingBytes.get() >> 10);
 				}
 				return;
 			}
-			this.waiting.put(LodStore.key(columns.chunkX, columns.chunkZ), columns);
+			ChunkColumns old = this.waiting.put(LodStore.key(columns.chunkX, columns.chunkZ), columns);
+			this.countWaiting(columns.bytes() - (old == null ? 0L : old.bytes()));
+		}
+
+		void countWaiting(long bytes) {
+			this.waitingBytes.addAndGet(bytes);
+			this.allWaitingBytes.addAndGet(bytes);
+		}
+
+		/** True when the chunks waiting should be written now, before their time. */
+		boolean full() {
+			return this.waiting.size() >= WRITE_AT || this.waitingBytes.get() >= this.maxWaitingBytes / WRITE_SHARE;
 		}
 
 		/** True while the land in the files is still being handed to the workers. Any thread. */
@@ -164,6 +215,10 @@ public final class DiskIo {
 	private StateNames names;
 	private volatile boolean stopped;
 	private volatile long diskBytes;
+	/** Heap bytes of the chunks waiting to be written, in every world. */
+	private final AtomicLong waitingBytes = new AtomicLong();
+	/** Heap bytes of the sets of sections the files hold, of every world open. */
+	private volatile long indexBytes;
 	private volatile String summary = "none";
 	private long nextWriteNs = System.nanoTime() + WRITE_EVERY_NS;
 	private static final String DUMP = System.getProperty("olivine.debug.dumpStore", "");
@@ -222,8 +277,9 @@ public final class DiskIo {
 	 * @param root the folder of this save's land
 	 * @param dimension the folder of this dimension's land, under root
 	 */
-	public World open(String saveName, Path saveFolder, Path root, Path dimension, long seed, int lowestY, long generation, int x, int z) {
-		World world = new World(saveName, saveFolder, root, dimension, seed, lowestY, generation, x, z);
+	public World open(String saveName, Path saveFolder, Path root, Path dimension, long seed, int lowestY, long generation, int x, int z,
+		long maxWaitingBytes) {
+		World world = new World(saveName, saveFolder, root, dimension, seed, lowestY, generation, x, z, maxWaitingBytes, this.waitingBytes);
 		this.post(() -> this.opened(world));
 		return world;
 	}
@@ -256,6 +312,22 @@ public final class DiskIo {
 		return System.nanoTime() - start;
 	}
 
+	/** Asks for a section to be read and handed to the workers. Any thread; takes no lock. */
+	public void read(World world, long key) {
+		world.reads.add(key);
+		LockSupport.unpark(this.thread);
+	}
+
+	/** Heap bytes of the chunks waiting to be written, in every world. Any thread. */
+	public long waitingBytes() {
+		return this.waitingBytes.get();
+	}
+
+	/** Heap bytes of the sets of sections the files hold. Any thread. */
+	public long indexBytes() {
+		return this.indexBytes;
+	}
+
 	private void post(Runnable message) {
 		this.messages.add(message);
 		LockSupport.unpark(this.thread);
@@ -269,6 +341,14 @@ public final class DiskIo {
 				Runnable message = this.messages.poll();
 				if (message != null) {
 					message.run();
+					continue;
+				}
+				boolean full = false;
+				for (World world : this.open) {
+					full |= world.full();
+				}
+				// Reads come first, unless the chunks waiting to be written pile up: a write serves reads between its sections.
+				if (!full && this.serveReads(null)) {
 					continue;
 				}
 				this.writeIfDue(false);
@@ -286,7 +366,7 @@ public final class DiskIo {
 		long time = System.nanoTime();
 		boolean full = false;
 		for (World world : this.open) {
-			full |= world.waiting.size() >= WRITE_AT;
+			full |= world.full();
 		}
 		if (!now && !full && time < this.nextWriteNs) {
 			return;
@@ -304,7 +384,7 @@ public final class DiskIo {
 		}
 		try {
 			this.checkIdentity(world);
-			this.diskBytes = this.listAndRead(world);
+			this.diskBytes = this.listAndIndex(world);
 		} catch (IOException | RuntimeException e) {
 			world.writing = false;
 			Olivine.LOG.warn("Olivine cannot keep land on disk for {}: {}", world.folder, describe(e));
@@ -383,8 +463,13 @@ public final class DiskIo {
 		return deleted[0];
 	}
 
-	/** Lists the world's files and hands their land to the workers, the coarsest level first and the nearest first. Returns the bytes of the files. */
-	private long listAndRead(World world) throws IOException {
+	/**
+	 * Lists the world's files and reads their headers, not their land: every
+	 * section they hold goes into the world's set and, nearest to where the
+	 * player came in first, by its level's reach, to the renderer, which asks
+	 * for what it needs. Returns the bytes of the files.
+	 */
+	private long listAndIndex(World world) throws IOException {
 		ThreadRules.offRenderThread("listing region files");
 		if (!Files.isDirectory(world.folder)) {
 			return 0L;
@@ -408,84 +493,175 @@ public final class DiskIo {
 		}
 		world.diskBytes = bytes;
 		this.diskBytes = bytes;
-		for (int level = ChunkColumns.LEVELS - 1; level >= 0; level--) {
-			// Every section of the level, nearest to where the player came in first.
-			List<long[]> sections = new ArrayList<>();
+		List<long[]> sections = new ArrayList<>();
+		for (int[] f : found) {
+			int level = f[0];
+			RegionFile file;
+			try {
+				file = this.region(world, level, f[1], f[2]);
+			} catch (IOException e) {
+				world.damaged++;
+				if (world.reported.add(RegionFile.name(level, f[1], f[2]))) {
+					Olivine.LOG.warn("Olivine: {} in {} cannot be opened: {}; its land is not read, the rest is",
+						RegionFile.name(level, f[1], f[2]), world.folder, describe(e));
+				}
+				continue;
+			}
+			if (file.unreadable() != null) {
+				this.report(world, file, file.unreadable());
+				continue;
+			}
+			if (file.lost() > 0) {
+				world.damaged += file.lost();
+				this.report(world, file, file.lost() + " sections point outside the file, which is cut short");
+			}
+			double reach = 512.0 * (1 << level);
 			double blocks = 64 << level;
-			for (int[] f : found) {
-				if (f[0] != level) {
-					continue;
-				}
-				RegionFile file;
-				try {
-					file = this.region(world, level, f[1], f[2]);
-				} catch (IOException e) {
-					world.damaged++;
-					if (world.reported.add(RegionFile.name(level, f[1], f[2]))) {
-						Olivine.LOG.warn("Olivine: {} in {} cannot be opened: {}; its land is not read, the rest is",
-							RegionFile.name(level, f[1], f[2]), world.folder, describe(e));
-					}
-					continue;
-				}
-				if (file.unreadable() != null) {
-					this.report(world, file, file.unreadable());
-					continue;
-				}
-				if (file.lost() > 0) {
-					world.damaged += file.lost();
-					this.report(world, file, file.lost() + " sections point outside the file, which is cut short");
-				}
-				for (int i = 0; i < RegionFile.SECTIONS; i++) {
-					if (file.has(i)) {
-						int sx = f[1] * RegionFile.ALONG + i % RegionFile.ALONG;
-						int sz = f[2] * RegionFile.ALONG + i / RegionFile.ALONG;
-						double dx = (sx + 0.5) * blocks - world.startX;
-						double dz = (sz + 0.5) * blocks - world.startZ;
-						sections.add(new long[] {(long) (dx * dx + dz * dz), sx, sz});
-					}
+			for (int i = 0; i < RegionFile.SECTIONS; i++) {
+				if (file.has(i)) {
+					int sx = f[1] * RegionFile.ALONG + i % RegionFile.ALONG;
+					int sz = f[2] * RegionFile.ALONG + i / RegionFile.ALONG;
+					long key = LodStore.sectionKey(level, sx, sz);
+					world.onDisk.add(key);
+					double dx = (sx + 0.5) * blocks - world.startX;
+					double dz = (sz + 0.5) * blocks - world.startZ;
+					// By the distance over the level's reach, as the renderer ranks: what a view needs first comes first.
+					sections.add(new long[] {(long) (1000.0 * Math.sqrt(dx * dx + dz * dz) / reach), key, file.rawLength(i)});
 				}
 			}
-			sections.sort((a, b) -> Long.compare(a[0], b[0]));
-			for (long[] s : sections) {
+		}
+		this.indexBytes = world.onDisk.size() * INDEX_ENTRY_BYTES;
+		sections.sort((a, b) -> Long.compare(a[0], b[0]));
+		for (int from = 0; from < sections.size(); from += INDEX_BATCH) {
+			if (this.currentGeneration.getAsLong() != world.generation) {
+				Olivine.LOG.info("Olivine: the world changed while its land was listed; the rest is not handed over");
+				return bytes;
+			}
+			int n = Math.min(INDEX_BATCH, sections.size() - from);
+			long[] keys = new long[n];
+			int[] raw = new int[n];
+			for (int i = 0; i < n; i++) {
+				keys[i] = sections.get(from + i)[1];
+				raw[i] = (int) sections.get(from + i)[2];
+			}
+			this.sink.indexed(world, keys, raw);
+		}
+		world.listed = sections.size();
+		return bytes;
+	}
+
+	/** Reads the sections the workers asked for. Only those of {@code only} when it is given. Returns whether any was read. */
+	private boolean serveReads(World only) {
+		boolean any = false;
+		for (World world : this.open) {
+			if (only != null && world != only) {
+				continue;
+			}
+			for (Long key = world.reads.poll(); key != null; key = world.reads.poll()) {
 				if (this.currentGeneration.getAsLong() != world.generation) {
-					Olivine.LOG.info("Olivine: the world changed while its land was read; the rest is not read");
-					return bytes;
+					// Asked for in a world that is gone; nobody waits for it.
+					world.reads.clear();
+					break;
 				}
-				this.readSection(world, level, (int) s[1], (int) s[2]);
-				this.writeIfDue(false);
+				any = true;
+				this.readForLoad(world, key);
 				while (this.sink.waitingLoads() > MAX_LOADS_WAITING && this.currentGeneration.getAsLong() == world.generation) {
 					LockSupport.parkNanos(200_000L);
 				}
 			}
 		}
-		return bytes;
+		return any;
 	}
 
-	private void readSection(World world, int level, int sx, int sz) throws IOException {
+	/**
+	 * Reads one section for the workers: what the files hold, if they hold
+	 * it, with the chunks waiting to be written laid over it, since those are
+	 * newer. A section that cannot be read is handed over without its land.
+	 */
+	private void readForLoad(World world, long key) {
+		int level = LodStore.sectionLevel(key);
+		int sx = LodStore.sectionX(key);
+		int sz = LodStore.sectionZ(key);
+		int along = SectionCodec.along(level);
+		short[][] start = null;
+		long[][] spans = null;
+		long begin = System.nanoTime();
+		world.readsServed++;
+		if (world.onDisk.contains(key)) {
+			SectionCodec.Section section = null;
+			try {
+				section = this.readSection(world, level, sx, sz);
+			} catch (RuntimeException e) {
+				// Whatever goes wrong, the read is answered: a mesh waits for it.
+				world.damaged++;
+				Olivine.LOG.warn("Olivine could not read section {},{} of level {} in {}: {}", sx, sz, level, world.folder, describe(e));
+			}
+			if (section != null) {
+				start = section.start;
+				spans = section.spans;
+			}
+		} else {
+			world.readsNone++;
+		}
+		// The chunks not written yet, at this level.
+		int baseX = sx * along;
+		int baseZ = sz * along;
+		if (!world.waiting.isEmpty()) {
+			if (world.waiting.size() < along * along) {
+				for (ChunkColumns c : world.waiting.values()) {
+					int x = c.chunkX - baseX;
+					int z = c.chunkZ - baseZ;
+					if (x >= 0 && x < along && z >= 0 && z < along && c.has(level)) {
+						if (start == null) {
+							start = new short[along * along][];
+							spans = new long[along * along][];
+						}
+						start[z * along + x] = c.levelStart(level);
+						spans[z * along + x] = c.levelSpans(level);
+					}
+				}
+			} else {
+				for (int i = 0; i < along * along; i++) {
+					ChunkColumns c = world.waiting.get(LodStore.key(baseX + i % along, baseZ + i / along));
+					if (c != null && c.has(level)) {
+						if (start == null) {
+							start = new short[along * along][];
+							spans = new long[along * along][];
+						}
+						start[i] = c.levelStart(level);
+						spans[i] = c.levelSpans(level);
+					}
+				}
+			}
+		}
+		world.readNs += System.nanoTime() - begin;
+		this.sink.loaded(world, key, start, spans);
+	}
+
+	/** One section from its file, with the game's numbers for its states; null when it cannot be read. */
+	private SectionCodec.Section readSection(World world, int level, int sx, int sz) {
 		RegionFile file;
 		try {
-			// Opened again when more files than are kept open were listed.
 			file = this.region(world, level, Math.floorDiv(sx, RegionFile.ALONG), Math.floorDiv(sz, RegionFile.ALONG));
 		} catch (IOException e) {
 			world.damaged++;
 			if (world.reported.add(RegionFile.name(level, Math.floorDiv(sx, RegionFile.ALONG), Math.floorDiv(sz, RegionFile.ALONG)))) {
 				Olivine.LOG.warn("Olivine: a file of {} cannot be opened again: {}; its land is not read, the rest is", world.folder, describe(e));
 			}
-			return;
+			return null;
 		}
-		long start = System.nanoTime();
 		SectionCodec.Section section;
 		try {
 			byte[] raw = file.read(RegionFile.index(sx, sz));
 			if (raw == null) {
-				return;
+				return null;
 			}
 			world.bytesRead += raw.length;
 			section = SectionCodec.decode(raw, level, sx, sz);
 		} catch (SectionCodec.BadData | IOException e) {
 			world.damaged++;
 			this.report(world, file, "section " + sx + "," + sz + ": " + e.getMessage());
-			return;
+			return null;
 		}
 		// The game's numbers for the states, in place of the palette's.
 		int[] numbers = new int[section.palette.length];
@@ -500,10 +676,9 @@ public final class DiskIo {
 				}
 			}
 		}
-		world.readNs += System.nanoTime() - start;
 		world.sectionsRead++;
 		world.chunkLevelsRead += section.chunkCount();
-		this.sink.loaded(world, section);
+		return section;
 	}
 
 	private void closed(World world, Long2ObjectOpenHashMap<ChunkColumns> storeForCheck) {
@@ -543,14 +718,13 @@ public final class DiskIo {
 			return;
 		}
 		long start = System.nanoTime();
-		// Sections of each level, by region so that a file is opened once.
+		// Sections of each level, by region so that a file is opened once. A chunk stays in the map until it is
+		// written, so that a read meanwhile still finds it; a newer build of it then stays for the next write.
 		TreeMap<Long, List<ChunkColumns>> bySection = new TreeMap<>();
+		List<ChunkColumns> taken = new ArrayList<>();
 		int chunks = 0;
-		for (Iterator<Long> keys = world.waiting.keySet().iterator(); keys.hasNext(); ) {
-			ChunkColumns columns = world.waiting.remove(keys.next());
-			if (columns == null) {
-				continue;
-			}
+		for (ChunkColumns columns : world.waiting.values()) {
+			taken.add(columns);
 			chunks++;
 			for (int level = 0; level < ChunkColumns.LEVELS; level++) {
 				int along = SectionCodec.along(level);
@@ -564,13 +738,29 @@ public final class DiskIo {
 				List<ChunkColumns> list = entry.getValue();
 				int level = (int) (entry.getKey() >>> 60);
 				int along = SectionCodec.along(level);
-				this.writeSection(world, level, Math.floorDiv(list.get(0).chunkX, along), Math.floorDiv(list.get(0).chunkZ, along), list);
+				int sx = Math.floorDiv(list.get(0).chunkX, along);
+				int sz = Math.floorDiv(list.get(0).chunkZ, along);
+				if (this.writeSection(world, level, sx, sz, list)) {
+					world.onDisk.add(LodStore.sectionKey(level, sx, sz));
+				}
+				// Land asked for does not wait for the rest of the write.
+				this.serveReads(world);
+			}
+			for (ChunkColumns columns : taken) {
+				if (world.waiting.remove(LodStore.key(columns.chunkX, columns.chunkZ), columns)) {
+					world.countWaiting(-columns.bytes());
+				}
 			}
 		} catch (IOException | SectionCodec.BadData | RuntimeException e) {
 			world.writing = false;
-			world.waiting.clear();
+			for (Map.Entry<Long, ChunkColumns> left : world.waiting.entrySet()) {
+				if (world.waiting.remove(left.getKey(), left.getValue())) {
+					world.countWaiting(-left.getValue().bytes());
+				}
+			}
 			Olivine.LOG.warn("Olivine stops keeping land on disk for {} in this play: {}", world.folder, describe(e));
 		}
+		this.indexBytes = world.onDisk.size() * INDEX_ENTRY_BYTES;
 		long took = System.nanoTime() - start;
 		world.writeNs += took;
 		world.maxFlushNs = Math.max(world.maxFlushNs, took);
@@ -590,13 +780,14 @@ public final class DiskIo {
 		return (long) level << 60 | rx << 40 | rz << 20 | (long) RegionFile.index(sx, sz) & 0xFFFFFL;
 	}
 
-	private void writeSection(World world, int level, int sx, int sz, List<ChunkColumns> chunks) throws IOException, SectionCodec.BadData {
+	/** Writes one section, merged with what its file holds. Returns false when its file is left as it is. */
+	private boolean writeSection(World world, int level, int sx, int sz, List<ChunkColumns> chunks) throws IOException, SectionCodec.BadData {
 		RegionFile file = this.region(world, level, Math.floorDiv(sx, RegionFile.ALONG), Math.floorDiv(sz, RegionFile.ALONG));
 		if (file.newer()) {
 			// Written by a newer Olivine: its land is not written over, and the rest of the world's is still written.
 			this.report(world, file, file.unreadable());
 			world.skipped++;
-			return;
+			return false;
 		}
 		int index = RegionFile.index(sx, sz);
 		int along = SectionCodec.along(level);
@@ -684,6 +875,7 @@ public final class DiskIo {
 		world.diskBytes += grew;
 		world.sectionsWritten++;
 		world.bytesWritten += raw.length;
+		return true;
 	}
 
 	private RegionFile region(World world, int level, int rx, int rz) throws IOException {
@@ -721,7 +913,8 @@ public final class DiskIo {
 	}
 
 	private String describeWorld(World world) {
-		return "files=" + world.diskBytes + "B read sections=" + world.sectionsRead + " chunk-levels=" + world.chunkLevelsRead
+		return "files=" + world.diskBytes + "B listed sections=" + world.listed + " asked=" + world.readsServed + " (none on disk "
+			+ world.readsNone + ") read sections=" + world.sectionsRead + " chunk-levels=" + world.chunkLevelsRead
 			+ " raw=" + world.bytesRead + "B in " + world.readNs / 1_000_000L + "ms (" + world.readNs / Math.max(1L, world.sectionsRead) / 1000L
 			+ "us each) load=" + world.loadNs() / 1_000_000L + "ms damaged=" + world.damaged
 			+ " | written chunks=" + world.chunksWritten + " sections=" + world.sectionsWritten + " raw=" + world.bytesWritten

@@ -54,8 +54,15 @@ import net.minecraft.world.level.storage.LevelResource;
  * <p>Everything here is for one world at a time. Leaving the world or
  * changing dimension throws the LOD away. In a single-player world the
  * land is also kept on disk, by save folder and dimension: the I/O thread
- * writes what was captured a few seconds later, and reads it back when the
- * world is opened again.
+ * writes what was captured a few seconds later. When the world is opened
+ * again it hands the renderer the list of sections the files hold, and the
+ * renderer asks for the meshes it needs. A mesh whose land is not in memory
+ * waits for the I/O thread to read it: the section and the four beside it,
+ * whose edges its side faces look at.
+ *
+ * <p>Everything the LOD keeps in RAM stays under a cap, 512 MB by default:
+ * the store lets go of the sections used longest ago, which are on disk or
+ * wait to be written.
  */
 public final class Lod {
 	/** Off with {@code -Dolivine.lod=off}, and while the phase 0 experiment is on. */
@@ -70,8 +77,21 @@ public final class Lod {
 	private static final long MESH_DELAY_NS = 250_000_000L;
 	private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
 
-	/** A loaded section's meshes wait this long, so that the sections read right after it join the same mesh. */
-	private static final long LOAD_MESH_DELAY_NS = 100_000_000L;
+	/**
+	 * The RAM cap, in MB: what the LOD keeps on the heap, the store and everything around it. The player's
+	 * setting comes with the others; until then {@code -Dolivine.debug.ramCap=n} stands in for it.
+	 */
+	public static final long RAM_CAP = Math.max(32L, Long.getLong("olivine.debug.ramCap", 512L)) << 20;
+	/**
+	 * Chunks waiting to be written may take up to half the RAM cap; past it a chunk is kept in memory only, and
+	 * the cap can let go of it. They are written long before, at an eighth of that, so this is reached only when
+	 * the disk cannot keep up.
+	 */
+	private static final int WAITING_SHARE = 2;
+	/** Meshes that wait for land to be read, at most; the rest wait their turn, so that what is read is meshed before it can be let go of. */
+	private static final int MAX_PARKED = 32;
+	/** Heap bytes of one worker's grid of chunks. */
+	private static final long GRID_BYTES = 16L + 4L * LodStore.MAX_GRID * LodStore.MAX_GRID;
 	/** How long quitting the game waits for the last land to be written. The game's own watchdog ends the process after 15 s. */
 	private static final long QUIT_WAIT_MS = 10_000L;
 	/** Where the land is kept: the game folder's olivine/lod, or another folder for tests. */
@@ -86,9 +106,36 @@ public final class Lod {
 		final SectionMesher mesher = new SectionMesher();
 		final QuadList quads = new QuadList();
 		final ChunkColumns[] grid = new ChunkColumns[LodStore.MAX_GRID * LodStore.MAX_GRID];
+		/** What this bench last added to bufferBytes. */
+		long counted;
+		final java.util.ArrayList<Long> missing = new java.util.ArrayList<>();
+
+		Bench() {
+			this.count();
+		}
+
+		/** Keeps bufferBytes up to date with this bench's quad list, which grows with the largest mesh. */
+		void count() {
+			long now = this.quads.capacityBytes() + GRID_BYTES;
+			if (now != this.counted) {
+				bufferBytes.addAndGet(now - this.counted);
+				this.counted = now;
+			}
+		}
 	}
 
-	private static final LodStore store = new LodStore();
+	private static final LodStore store = new LodStore(RAM_CAP, Lod::otherBytes);
+	/** Heap bytes of land read and not yet in the store; of the workers' quad lists. */
+	private static final AtomicLong loadBytes = new AtomicLong();
+	private static final AtomicLong bufferBytes = new AtomicLong();
+	/** Sections being read, the meshes that wait for each, the meshes waiting, and those waiting their turn. Guarded by parkLock. */
+	private static final Object parkLock = new Object();
+	private static final Set<Long> reading = ConcurrentHashMap.newKeySet();
+	private static final Map<Long, Set<Long>> waiters = new java.util.HashMap<>();
+	private static final Set<Long> parkedForReads = new java.util.HashSet<>();
+	private static final java.util.LinkedHashSet<Long> deferred = new java.util.LinkedHashSet<>();
+	private static final AtomicLong readsAsked = new AtomicLong();
+	private static final AtomicLong goneAnswers = new AtomicLong();
 	private static final AtomicLong generation = new AtomicLong();
 	private static final ThreadLocal<Bench> benches = ThreadLocal.withInitial(Bench::new);
 	/** Sections asked for before the renderer could store meshes. */
@@ -116,6 +163,8 @@ public final class Lod {
 	private static DiskIo io;
 	/** The files of the world being built, or null when it is not kept on disk. Main thread only. */
 	private static DiskIo.World disk;
+	/** The same, for the workers. */
+	private static volatile DiskIo.World diskForWorkers;
 	/** When the world was entered, and whether the land read back has been reported as drawn. Main thread only. */
 	private static long enteredNs;
 	private static boolean loadReported;
@@ -152,8 +201,27 @@ public final class Lod {
 		}, () -> workers.waitingBuilds() < MAX_WAITING_BUILDS);
 		io = new DiskIo(new DiskIo.Sink() {
 			@Override
-			public void loaded(DiskIo.World world, SectionCodec.Section section) {
-				workers.addLoad(() -> putLoaded(world.generation, section));
+			public void loaded(DiskIo.World world, long key, short[][] start, long[][] spans) {
+				long bytes = 0L;
+				if (start != null) {
+					for (int c = 0; c < start.length; c++) {
+						bytes += start[c] == null ? 0L : 32L + 2L * start[c].length + 8L * spans[c].length;
+					}
+				}
+				long counted = bytes;
+				loadBytes.addAndGet(counted);
+				workers.addLoad(() -> {
+					try {
+						finishLoad(world.generation, key, start, spans);
+					} finally {
+						loadBytes.addAndGet(-counted);
+					}
+				});
+			}
+
+			@Override
+			public void indexed(DiskIo.World world, long[] keys, int[] rawBytes) {
+				renderer.known(world.generation, keys, rawBytes);
 			}
 
 			@Override
@@ -162,13 +230,14 @@ public final class Lod {
 			}
 		}, generation::get);
 		BenchDriver.lodDiskBytes = io::diskBytes;
+		BenchDriver.lodRamCounts = Lod::ramCounts;
 		renderer = new LodRenderer(Lod::unpark, workers::addChore, workers::requestMeshFromRenderThread);
 		BenchDriver.rendererInfo = () -> {
 			Map<String, String> info = renderer.describe();
 			info.put("lod_work", describe());
 			return info;
 		};
-		BenchDriver.lodIdle = Lod::idle;
+		BenchDriver.lodIdle = () -> idle() && renderer.viewComplete();
 		BenchDriver.lodCaptured = () -> capture.waiting() == 0;
 		BenchDriver.lodCoarseSideBorders = renderer::coarseSideBordersNow;
 		BenchDriver.lodLog = () -> {
@@ -209,8 +278,8 @@ public final class Lod {
 	/** The game is quitting, its last frame gone: the land not written yet is written. The JVM's shutdown hook. */
 	private static void quit() {
 		long next = generation.incrementAndGet();
-		Long2ObjectOpenHashMap<ChunkColumns> old = store.clear(next);
-		long waited = io.stopAndWait(DiskIo.dumping() ? old : null, QUIT_WAIT_MS);
+		Long2ObjectOpenHashMap<ChunkColumns> old = store.clear(next, false, DiskIo.dumping());
+		long waited = io.stopAndWait(old, QUIT_WAIT_MS);
 		// The game's log is shut by now, and System.out goes to it; the process's own output does not.
 		@SuppressWarnings("resource")
 		java.io.PrintStream out = new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true);
@@ -249,10 +318,17 @@ public final class Lod {
 		capture.reset(next);
 		workers.clear();
 		parked.clear();
-		Long2ObjectOpenHashMap<ChunkColumns> old = store.clear(next);
+		synchronized (parkLock) {
+			reading.clear();
+			waiters.clear();
+			parkedForReads.clear();
+			deferred.clear();
+		}
+		Long2ObjectOpenHashMap<ChunkColumns> old = store.clear(next, false, DiskIo.dumping());
+		diskForWorkers = null;
 		if (disk != null) {
 			// Written by the I/O thread, with the chunks still being built; nothing here waits for it.
-			io.close(disk, DiskIo.dumping() ? old : null);
+			io.close(disk, old);
 			if (waitingForLight > 0) {
 				Olivine.LOG.info("Left {} with {} chunks still waiting for their light; they are not kept", disk.folder, waitingForLight);
 			}
@@ -277,6 +353,9 @@ public final class Lod {
 		renderer.reset(next, newLevel == null ? 0 : newLevel.getMinY());
 		if (level != null) {
 			disk = openFiles(level, next);
+			// No work of this world has begun yet: the capture of its first chunk comes after this.
+			store.setHasFiles(next, disk != null);
+			diskForWorkers = disk;
 		}
 		enteredNs = System.nanoTime();
 		loadReported = false;
@@ -318,7 +397,7 @@ public final class Lod {
 			Olivine.LOG.warn("The LOD of this world is not kept on disk: its seed could not be read ({})", e.toString());
 			return null;
 		}
-		return io.open(saveName, save, root, folder, seed, level.getMinY(), gen, x, z);
+		return io.open(saveName, save, root, folder, seed, level.getMinY(), gen, x, z, RAM_CAP / WAITING_SHARE);
 	}
 
 	/** Once per frame on the render thread, after the frame is presented. */
@@ -335,12 +414,14 @@ public final class Lod {
 			return;
 		}
 		FrameHooks.addCaptureNs(capture.frame(level));
-		if (!loadReported && disk != null && !disk.loading() && idle()) {
+		if (!loadReported && disk != null && !disk.loading() && idle() && renderer.viewComplete()) {
 			loadReported = true;
-			Olivine.LOG.info("The LOD is complete {} ms after entering {}: read from the files in {} ms; {} sections drawn of {} meshed; {}",
+			Olivine.LOG.info("The LOD is complete {} ms after entering {}: the files listed in {} ms; {} sections drawn of {} meshed; "
+					+ "{} sections asked of the I/O thread; RAM {} KB; {}",
 				(System.nanoTime() - enteredNs) / 1_000_000L, disk.folder, disk.loadNs() / 1_000_000L,
-				renderer.lastSections(), renderer.sectionCount(), io.summary());
+				renderer.lastSections(), renderer.sectionCount(), readsAsked.get(), ramBytes() >> 10, io.summary());
 		}
+		viewSettled();
 		if (ThreadRules.DEBUG) {
 			long now = System.nanoTime();
 			if (now - lastLogNs > LOG_EVERY_NS) {
@@ -358,14 +439,13 @@ public final class Lod {
 		long[] gpu = renderer.takeGpuTimes();
 		Olivine.LOG.info(
 			"LOD state: copied={} (unlit={} atUnload={} droppedAtUnload={} forgotten={}) waiting={} copy avg={}us max={}us lightWait avg={} frames | "
-				+ "builds waiting={} avg={}us | store chunks={} spans={} ({} per column) heap={}KB | "
+				+ "builds waiting={} avg={}us | store sections={} chunk-levels={} spans={} heap={}KB | {} | "
 				+ "meshes waiting={} done={} ({} by level) avg={}us ({}) max={}us | drawn sections={} of {} draws={} quads={} of {} arena={}MB refused={} "
 				+ "gpu avg={}us max={}us | worker errors={} | levels avg={}us, trees {}, heap above level 0={}KB | {} | {} | slowest mesh: {} | after the first {}: {} | files: {}",
 			capture.copied, capture.copiedUnlit, capture.copiedAtUnload, capture.droppedAtUnload, capture.forgotten, capture.waiting(),
 			capture.copyNs / copies / 1000L, capture.maxCopyNs / 1000L, String.format("%.1f", (double) capture.waitedFrames / copies),
 			workers.waitingBuilds(), buildNs.get() / builds / 1000L,
-			store.chunkCount(), store.spanCount(), String.format("%.2f", store.spanCount() / Math.max(1.0, store.chunkCount() * 256.0)),
-			store.bytes() / 1024L,
+			store.sectionCount(), store.chunkLevelCount(), store.spanCount(), store.bytes() / 1024L, ramNow(),
 			workers.waitingMeshes() + parked.size(), meshed.get(), byLevel(false), meshNs.get() / meshes / 1000L, byLevel(true), maxMeshNs.get() / 1000L,
 			renderer.lastSections(), renderer.sectionCount(), renderer.lastDraws(), renderer.lastQuads(), renderer.quadCount(),
 			arena == null ? 0L : arena.bytesReserved() >> 20, arena == null ? 0L : arena.refused(),
@@ -377,8 +457,44 @@ public final class Lod {
 
 	/** True when no chunk waits to be copied, built, read from the files or meshed. Main thread. */
 	private static boolean idle() {
+		boolean noneWaiting;
+		synchronized (parkLock) {
+			noneWaiting = parkedForReads.isEmpty() && deferred.isEmpty() && reading.isEmpty();
+		}
 		return capture.waiting() == 0 && workers.waitingBuilds() == 0 && workers.waitingMeshes() == 0 && parked.isEmpty()
-			&& workers.waitingLoads() == 0 && (disk == null || !disk.loading());
+			&& workers.waitingLoads() == 0 && noneWaiting && (disk == null || !disk.loading());
+	}
+
+	/** When the view last stopped being complete, or 0 while it is; and the reads and meshes counted then. Main thread. */
+	private static long unsettledSinceNs;
+	private static long unsettledReads;
+	private static long unsettledMeshes;
+	private static long unsettledEvictions;
+
+	/**
+	 * Notes, for the log, how long the view takes to be complete again once something made it incomplete, such as
+	 * joining or raising the spyglass, and how much was read and meshed meanwhile. Only waits of a quarter second
+	 * and more are written, in the debug build. Main thread.
+	 */
+	private static void viewSettled() {
+		long now = System.nanoTime();
+		boolean complete = idle() && renderer.viewComplete();
+		if (!complete) {
+			if (unsettledSinceNs == 0L) {
+				unsettledSinceNs = now;
+				unsettledReads = readsAsked.get();
+				unsettledMeshes = meshed.get();
+				unsettledEvictions = store.evictions();
+			}
+		} else if (unsettledSinceNs != 0L) {
+			long took = now - unsettledSinceNs;
+			if (ThreadRules.DEBUG && took >= 250_000_000L) {
+				Olivine.LOG.info("The LOD view is complete after {} ms: {} sections read, {} meshes made, {} sections let go of; {} sections drawn; RAM {} KB",
+					took / 1_000_000L, readsAsked.get() - unsettledReads, meshed.get() - unsettledMeshes, store.evictions() - unsettledEvictions,
+					renderer.lastSections(), ramBytes() >> 10);
+			}
+			unsettledSinceNs = 0L;
+		}
 	}
 
 	/** Figures for the benchmark's CSV header. Main thread. */
@@ -387,12 +503,30 @@ public final class Lod {
 			+ " forgotten=" + capture.forgotten + " max_copy_us=" + capture.maxCopyNs / 1000L
 			+ " chunks_built=" + built.get() + " build_avg_us=" + buildNs.get() / Math.max(1L, built.get()) / 1000L
 			+ " levels_avg_us=" + levelsNs.get() / Math.max(1L, built.get()) / 1000L + " trees=" + (LevelBuilder.THIN_TREES ? "thinned" : "solid")
-			+ " cave_limit=" + ColumnBuilder.CAVE_LIMIT + " store_chunks=" + store.chunkCount() + " spans=" + store.spanCount()
+			+ " cave_limit=" + ColumnBuilder.CAVE_LIMIT + " store_sections=" + store.sectionCount() + " store_chunk_levels=" + store.chunkLevelCount()
+			+ " spans=" + store.spanCount() + " ram=[" + ramNow() + "]"
 			+ " heap_bytes=" + store.bytes() + " heap_bytes_above_level_0=" + store.coarseBytes()
 			+ " meshes=" + meshed.get() + " mesh_avg_us=" + meshNs.get() / Math.max(1L, meshed.get()) / 1000L
 			+ " mesh_max_us=" + maxMeshNs.get() / 1000L + " meshes_by_level=" + byLevel(false) + " mesh_avg_us_by_level=" + byLevel(true)
 			+ " worker_errors=" + workerErrors.get() + " slowest_mesh=[" + slowestMesh + "] slowest_after_" + FIRST_MESHES + "=[" + slowestLaterMesh + "]"
 			+ " files=[" + io.summary() + "]";
+	}
+
+	/** The RAM cap and what it counts, for the log. Any thread. */
+	private static String ramNow() {
+		LodRenderer r = renderer;
+		int parkedNow;
+		int deferredNow;
+		synchronized (parkLock) {
+			parkedNow = parkedForReads.size();
+			deferredNow = deferred.size();
+		}
+		return "RAM cap " + (RAM_CAP >> 20) + " MB, counted " + (ramBytes() >> 10) + " KB: store " + (store.bytes() >> 10)
+			+ " KB, waiting to be written " + (io.waitingBytes() >> 10) + " KB, read and not stored " + (loadBytes.get() >> 10)
+			+ " KB, lists of land " + ((io.indexBytes() + (r == null ? 0L : r.indexBytes())) >> 10) + " KB, workers' buffers "
+			+ (bufferBytes.get() >> 10) + " KB; let go of " + store.evictions() + " sections, " + (store.evictedBytes() >> 10)
+			+ " KB; asked of the I/O thread " + readsAsked.get() + ", meshes waiting for land " + parkedNow + " and their turn " + deferredNow
+			+ ", answered with no land " + goneAnswers.get() + "; " + (r == null ? "" : r.askNow());
 	}
 
 	/** How many meshes were made of each level, or the average time one took in microseconds, as "a/b/c/d/e". */
@@ -470,27 +604,103 @@ public final class Lod {
 		}
 	}
 
-	/** Puts a section read from the files into the store, and asks for its mesh and its neighbours'. A worker. */
-	private static void putLoaded(long builtFor, SectionCodec.Section section) {
-		int level = section.level;
-		int along = LodStore.sectionChunks(level);
-		boolean stored = false;
-		for (int c = 0; c < section.start.length; c++) {
-			if (section.start[c] != null) {
-				int chunkX = section.sectionX * along + c % along;
-				int chunkZ = section.sectionZ * along + c / along;
-				stored |= store.putLoaded(level, chunkX, chunkZ, section.start[c], section.spans[c], builtFor);
-			}
-		}
-		if (!stored) {
+	/** Puts a section read for the workers into the store, and wakes the meshes that waited for it. A worker. */
+	private static void finishLoad(long builtFor, long key, short[][] start, long[][] spans) {
+		if (!store.load(key, start, spans, builtFor)) {
+			// Read for a world that is gone: the sets below belong to the new one, whose keys can be the same.
 			return;
 		}
-		// The neighbours' side faces change too. The sections around are read right after, so their requests join.
-		workers.requestMeshLater(LodStore.sectionKey(level, section.sectionX, section.sectionZ), LOAD_MESH_DELAY_NS);
-		workers.requestMeshLater(LodStore.sectionKey(level, section.sectionX - 1, section.sectionZ), LOAD_MESH_DELAY_NS);
-		workers.requestMeshLater(LodStore.sectionKey(level, section.sectionX + 1, section.sectionZ), LOAD_MESH_DELAY_NS);
-		workers.requestMeshLater(LodStore.sectionKey(level, section.sectionX, section.sectionZ - 1), LOAD_MESH_DELAY_NS);
-		workers.requestMeshLater(LodStore.sectionKey(level, section.sectionX, section.sectionZ + 1), LOAD_MESH_DELAY_NS);
+		Set<Long> woken;
+		synchronized (parkLock) {
+			if (builtFor != generation.get()) {
+				return;
+			}
+			reading.remove(key);
+			woken = waiters.remove(key);
+		}
+		if (woken != null) {
+			for (Long mesh : woken) {
+				workers.requestMesh(mesh);
+			}
+		}
+	}
+
+	/**
+	 * A mesh whose land is not all in memory: the sections missing are asked of the I/O thread, and the mesh waits
+	 * for them, or waits its turn when enough meshes wait already. A worker.
+	 */
+	private static void park(long sectionKey, long builtFor, java.util.List<Long> missing) {
+		DiskIo.World world = diskForWorkers;
+		java.util.List<Long> toRead = new java.util.ArrayList<>(missing.size());
+		synchronized (parkLock) {
+			if (builtFor != generation.get()) {
+				// The world changed while the mesh was being made; its sets were emptied, and must stay so.
+				return;
+			}
+			if (!parkedForReads.contains(sectionKey) && parkedForReads.size() >= MAX_PARKED) {
+				deferred.add(sectionKey);
+				return;
+			}
+			parkedForReads.add(sectionKey);
+			for (Long key : missing) {
+				// Registered before the read is asked for, so that its answer cannot come in between unseen.
+				waiters.computeIfAbsent(key, k -> new java.util.HashSet<>()).add(sectionKey);
+				if (reading.add(key)) {
+					toRead.add(key);
+				}
+			}
+		}
+		if (world == null || world.generation != generation.get()) {
+			return;
+		}
+		for (Long key : toRead) {
+			readsAsked.incrementAndGet();
+			io.read(world, key);
+		}
+	}
+
+	/**
+	 * A mesh has what it needs, or there is nothing to mesh: it no longer waits for land, and one mesh waiting its
+	 * turn goes. Each mesh that goes on lets one go, so the turns go on as long as meshes are made.
+	 */
+	private static void unparkForReads(long sectionKey) {
+		Long next = null;
+		synchronized (parkLock) {
+			parkedForReads.remove(sectionKey);
+			java.util.Iterator<Long> it = deferred.iterator();
+			if (it.hasNext() && parkedForReads.size() < MAX_PARKED) {
+				next = it.next();
+				it.remove();
+			}
+		}
+		if (next != null) {
+			workers.requestMesh(next);
+		}
+	}
+
+	/**
+	 * Everything the LOD keeps on the heap besides the store: the chunks waiting to be written, land read and not
+	 * yet in the store, the lists of land there is, and the workers' quad lists and grids. Any thread.
+	 */
+	private static long otherBytes() {
+		LodRenderer r = renderer;
+		return io.waitingBytes() + loadBytes.get() + io.indexBytes() + (r == null ? 0L : r.indexBytes()) + bufferBytes.get();
+	}
+
+	/** Everything the LOD keeps on the heap, as the RAM cap counts it. Any thread. */
+	public static long ramBytes() {
+		return store.bytes() + otherBytes();
+	}
+
+	/** For the benchmark's frames, into {@code out} from index 7: RAM counted, the store's part, the chunks waiting, reads asked, sections let go of, meshes made, sections answered as having no land. */
+	private static void ramCounts(long[] out) {
+		out[7] = ramBytes();
+		out[8] = store.bytes();
+		out[9] = io.waitingBytes();
+		out[10] = readsAsked.get();
+		out[11] = store.evictions();
+		out[12] = meshed.get();
+		out[13] = goneAnswers.get();
 	}
 
 	private static void requestMesh(int level, int sectionX, int sectionZ) {
@@ -517,8 +727,20 @@ public final class Lod {
 		// Taken before the store is read: of two meshes of one section, the one with the higher stamp saw the newer chunks.
 		long stamp = meshStamp.incrementAndGet();
 		int level = LodStore.sectionLevel(sectionKey);
-		int own = store.sectionChunks(level, LodStore.sectionX(sectionKey), LodStore.sectionZ(sectionKey), bench.grid, builtFor);
-		if (own <= 0) {
+		bench.missing.clear();
+		int own = store.sectionChunks(level, LodStore.sectionX(sectionKey), LodStore.sectionZ(sectionKey), bench.grid, builtFor, bench.missing::add);
+		if (own == LodStore.NOT_READ) {
+			park(sectionKey, builtFor, bench.missing);
+			return;
+		}
+		unparkForReads(sectionKey);
+		if (own < 0) {
+			return;
+		}
+		if (own == 0) {
+			// No land here, in memory or in the files: the renderer is told, so that it does not ask again.
+			goneAnswers.incrementAndGet();
+			renderer.publish(new LodRenderer.MeshUpdate(sectionKey, builtFor, stamp, null, null, 0, 0, 0, 0, 0, false, true));
 			return;
 		}
 		long start = System.nanoTime();
@@ -527,6 +749,7 @@ public final class Lod {
 		bench.mesher.mesh(bench.grid, level, BlockTable.get().color, bench.quads);
 		int quarters = level == 0 ? 0 : LodStore.quarters(level, bench.grid);
 		Arrays.fill(bench.grid, 0, LodStore.gridSide(level) * LodStore.gridSide(level), null);
+		bench.count();
 		long meshedAt = System.nanoTime();
 		QuadArena.Range range = null;
 		if (bench.quads.count() > 0) {
@@ -534,7 +757,7 @@ public final class Lod {
 			if (range == null) {
 				// No room. The section keeps the mesh it had, if any, and the renderer asks for it again when there is room.
 				renderer.publish(new LodRenderer.MeshUpdate(
-					sectionKey, builtFor, stamp, null, null, 0, 0, 0, quarters, bench.quads.count(), true));
+					sectionKey, builtFor, stamp, null, null, 0, 0, 0, quarters, bench.quads.count(), true, false));
 				return;
 			}
 		}
@@ -559,7 +782,7 @@ public final class Lod {
 		meshedByLevel.incrementAndGet(level);
 		renderer.publish(new LodRenderer.MeshUpdate(
 			sectionKey, builtFor, stamp, range, bench.quads.runEnds(), bench.quads.minHeight(), bench.quads.maxHeight(),
-			bench.quads.seamMinHeight(), quarters, bench.quads.count(), false));
+			bench.quads.seamMinHeight(), quarters, bench.quads.count(), false, false));
 	}
 
 	/** Asks again for the sections that could not be meshed earlier. Any thread. */

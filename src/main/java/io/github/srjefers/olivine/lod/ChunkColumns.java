@@ -43,13 +43,38 @@ public final class ChunkColumns {
 		return new ChunkColumns(chunkX, chunkZ, new short[LEVELS][], new long[LEVELS][], false).withLevel(level, start, spans);
 	}
 
-	/** A copy of this chunk, read from the files, with one more level. */
-	public ChunkColumns withLevel(int level, short[] levelStart, long[] levelSpans) {
+	/** A copy of this chunk with one more level, captured or not as given. */
+	public ChunkColumns with(int level, short[] levelStart, long[] levelSpans, boolean isCaptured) {
 		short[][] newStart = this.start.clone();
 		long[][] newSpans = this.spans.clone();
 		newStart[level] = levelStart;
 		newSpans[level] = levelSpans;
-		return new ChunkColumns(this.chunkX, this.chunkZ, newStart, newSpans, false);
+		return new ChunkColumns(this.chunkX, this.chunkZ, newStart, newSpans, isCaptured);
+	}
+
+	/** A copy of this chunk, read from the files, with one more level. */
+	public ChunkColumns withLevel(int level, short[] levelStart, long[] levelSpans) {
+		return this.with(level, levelStart, levelSpans, false);
+	}
+
+	/**
+	 * This chunk with only one of its levels, which the store keeps in that
+	 * level's section; the arrays are shared, not copied. Captured stays
+	 * captured.
+	 */
+	public ChunkColumns levelOf(int level) {
+		boolean only = true;
+		for (int l = 0; l < LEVELS; l++) {
+			only &= l == level || this.start[l] == null;
+		}
+		if (only) {
+			return this;
+		}
+		short[][] newStart = new short[LEVELS][];
+		long[][] newSpans = new long[LEVELS][];
+		newStart[level] = this.start[level];
+		newSpans[level] = this.spans[level];
+		return new ChunkColumns(this.chunkX, this.chunkZ, newStart, newSpans, this.captured);
 	}
 
 	/** Columns along one side of a chunk at a level. */

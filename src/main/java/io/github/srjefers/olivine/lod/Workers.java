@@ -203,15 +203,13 @@ public final class Workers<B> {
 	}
 
 	/**
-	 * Forgets the waiting loads and meshes. Work a thread has already begun
-	 * still finishes. The builds are kept: a chunk captured before a change
-	 * of world still goes to that world's files, and the build itself knows
-	 * that it does not go into the store.
+	 * Forgets the waiting meshes. Work a thread has already begun still
+	 * finishes. The builds are kept: a chunk captured before a change of world
+	 * still goes to that world's files, and the build itself knows that it
+	 * does not go into the store. So are the loads, few by their bound, which
+	 * find their world gone and only give back what they counted.
 	 */
 	public void clear() {
-		while (this.loads.poll() != null) {
-			this.loadCount.decrementAndGet();
-		}
 		while (this.meshes.poll() != null) {
 			// Each one is taken out of the set below.
 		}

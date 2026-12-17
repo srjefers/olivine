@@ -96,6 +96,14 @@ import org.joml.Vector4fc;
  * dropped at one mark is asked for again only after the camera has come
  * nearer to it by the gap between the two marks, so meshes are not dropped
  * and asked for again without end.
+ *
+ * <p>Land kept on disk is known before it is meshed: when a world is opened
+ * the I/O thread hands over the list of sections its files hold, a part of
+ * it each frame, and each becomes a section that lacks its mesh, with a size
+ * worked out from its bytes in the file. The ranking asks for those as for a
+ * dropped mesh, nearest first, under the cap. A worker answers every request:
+ * with a mesh, or with word that there is no land, after which the section
+ * is not asked for again and the section above is drawn in its place.
  */
 public final class LodRenderer implements MainPass.Drawer {
 	/**
@@ -106,7 +114,21 @@ public final class LodRenderer implements MainPass.Drawer {
 	 */
 	public record MeshUpdate(
 		long key, long generation, long stamp, QuadArena.Range range, int[] runEnd, int minHeight, int maxHeight, int seamMinHeight, int quarters,
-		int quads, boolean refused) { }
+		int quads, boolean refused, boolean noLand) { }
+
+	/** Part of the list of sections that the files hold: their keys, and each one's length before compression. */
+	private static final class Known {
+		final long generation;
+		final long[] keys;
+		final int[] rawBytes;
+		int at;
+
+		Known(long generation, long[] keys, int[] rawBytes) {
+			this.generation = generation;
+			this.keys = keys;
+			this.rawBytes = rawBytes;
+		}
+	}
 
 	/** One section of one level: its place in the tree, and its mesh once a worker has made it. */
 	private static final class Node {
@@ -121,6 +143,12 @@ public final class LodRenderer implements MainPass.Drawer {
 
 		/** False until a worker has meshed this section once. A section with nothing to draw is meshed, with a null range. */
 		boolean meshed;
+		/** Known from the files and never meshed: it lacks its mesh as a dropped one does, but is not held back by the cap. */
+		boolean fresh;
+		/** A worker found no land for it, in memory or in the files: it is not asked for again until a mesh comes. */
+		boolean noLand;
+		/** When it was last asked for, on System.nanoTime. */
+		long askedNs;
 		/** The mesh was dropped at the cap. The section had one, so the section above it counts it in its quarters. */
 		boolean dropped;
 		/** The section lacks a mesh it should have, dropped or refused for want of room: it is asked for again when there is room. */
@@ -290,6 +318,12 @@ public final class LodRenderer implements MainPass.Drawer {
 	private static final int ASK_TIMEOUT_FRAMES = 600;
 	/** While no world is drawn, the GPU memory left is looked at once in this many frames. */
 	private static final int RELEASE_EVERY_FRAMES = 60;
+	/** Sections of the files' list taken in one frame, so that a long list does not make one frame late. */
+	private static final int KNOWN_PER_FRAME = 256;
+	/** Heap bytes of a section's node, its entry in the map and the list, and its four children's slots (estimated). */
+	private static final long NODE_BYTES = 200L;
+	/** A section's mesh is estimated at this many bytes of the file's section before compression for each quad. */
+	private static final int RAW_BYTES_PER_QUAD = QuadList.BYTES;
 
 	private final Runnable onReady;
 	/** Runs a chore on a worker thread. */
@@ -317,6 +351,19 @@ public final class LodRenderer implements MainPass.Drawer {
 	private long mtlDepth;
 
 	private final ConcurrentLinkedQueue<MeshUpdate> arrived = new ConcurrentLinkedQueue<>();
+	private final ConcurrentLinkedQueue<Known> known = new ConcurrentLinkedQueue<>();
+	/** Heap bytes of the nodes, for the RAM cap. */
+	private volatile long indexBytes;
+	/** Sections asked for whose answer has not come; wanted sections under the mark for asking left unasked in the last full ranking. */
+	private int askedNodes;
+	private int wantedUnasked;
+	private int wantedUnaskedInRound;
+	// From asking for a mesh to having it, or word that there is no land, since the game started.
+	private long answers;
+	private long answerNsSum;
+	private long answerNsMax;
+	private long noLandSeen;
+	private long knownTaken;
 	private final Long2ObjectOpenHashMap<Node> byKey = new Long2ObjectOpenHashMap<>();
 	/** The sections of the top level; every other section is reached from one of them. */
 	private final ArrayList<Node> roots = new ArrayList<>();
@@ -504,6 +551,71 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.arrived.add(update);
 	}
 
+	/** Hands over part of the list of sections the files hold. Any thread; taken a part each frame. */
+	public void known(long forGeneration, long[] keys, int[] rawBytes) {
+		this.known.add(new Known(forGeneration, keys, rawBytes));
+	}
+
+	/** Heap bytes of the sections known, for the RAM cap. Any thread. */
+	public long indexBytes() {
+		return this.indexBytes;
+	}
+
+	/**
+	 * Whether the view has what it asked for: the files' list is all taken, no answer is awaited, the last full
+	 * ranking left nothing it wanted unasked, and the last frame held no section back for a mesh under it. Render
+	 * thread.
+	 */
+	public boolean viewComplete() {
+		return this.known.isEmpty() && this.askedNodes == 0 && this.wantedUnasked == 0 && this.heldBack == 0;
+	}
+
+	/** For the log: how long an answer took, on average and at most, and how many said there was no land. */
+	public String askNow() {
+		return "answers " + this.answers + " in " + (this.answers == 0 ? 0L : this.answerNsSum / this.answers / 1000L) + " us on average, "
+			+ this.answerNsMax / 1000L + " us at most, no land " + this.noLandSeen + ", awaited " + this.askedNodes + ", known from the files "
+			+ this.knownTaken;
+	}
+
+	/** Takes part of the files' list: each section becomes one that lacks its mesh. */
+	private void takeKnown() {
+		int budget = KNOWN_PER_FRAME;
+		for (Known k = this.known.peek(); k != null && budget > 0; k = this.known.peek()) {
+			if (k.generation != this.generation) {
+				this.known.poll();
+				continue;
+			}
+			for (; k.at < k.keys.length && budget > 0; k.at++, budget--) {
+				long key = k.keys[k.at];
+				Node node = this.node(LodStore.sectionLevel(key), LodStore.sectionX(key), LodStore.sectionZ(key));
+				if (!node.meshed && !node.wanted && !node.noLand) {
+					node.fresh = true;
+					node.knownQuads = Math.max(1, k.rawBytes[k.at] / RAW_BYTES_PER_QUAD);
+					node.askedFrame = 0L;
+					this.setWanted(node, true);
+				}
+				this.knownTaken++;
+			}
+			if (k.at == k.keys.length) {
+				this.known.poll();
+			}
+		}
+		this.indexBytes = this.byKey.size() * NODE_BYTES;
+	}
+
+	/** An answer came: what was counted for it as asked is taken off, and the time it took noted. */
+	private void answered(Node node) {
+		if (node.askedQuads > 0) {
+			this.askedBytes -= (long) node.askedQuads * QuadList.BYTES;
+			node.askedQuads = 0;
+			this.askedNodes--;
+			long took = System.nanoTime() - node.askedNs;
+			this.answers++;
+			this.answerNsSum += took;
+			this.answerNsMax = Math.max(this.answerNsMax, took);
+		}
+	}
+
 	/** Drops every mesh and starts over for another world. Render thread. */
 	public void reset(long newGeneration, int lowestBlock) {
 		ThreadRules.onRenderThread("resetting the LOD renderer");
@@ -515,6 +627,11 @@ public final class LodRenderer implements MainPass.Drawer {
 		this.byKey.clear();
 		this.roots.clear();
 		this.all.clear();
+		this.known.clear();
+		this.indexBytes = 0L;
+		this.askedNodes = 0;
+		this.wantedUnasked = 0;
+		this.wantedUnaskedInRound = 0;
 		this.chosen.clear();
 		this.sweepAt = 0;
 		Arrays.fill(this.bytesByRank, 0L);
@@ -622,9 +739,19 @@ public final class LodRenderer implements MainPass.Drawer {
 			}
 			this.cameraX = state.cameraRenderState.pos.x;
 			this.cameraZ = state.cameraRenderState.pos.z;
+			long t0 = System.nanoTime();
+			this.takeKnown();
+			long t1 = System.nanoTime();
 			this.takeArrived();
 			this.freeRetired(ctx);
+			long t2 = System.nanoTime();
 			this.rankSlice();
+			long t3 = System.nanoTime();
+			this.partNs[0] = t1 - t0;
+			this.partNs[1] = t2 - t1;
+			this.partNs[2] = t3 - t2;
+			this.partNs[3] = 0L;
+			this.partNs[4] = 0L;
 			if (this.sectionsHeld == 0) {
 				return false;
 			}
@@ -637,16 +764,20 @@ public final class LodRenderer implements MainPass.Drawer {
 				}
 				return false;
 			}
+			long t4 = System.nanoTime();
 			int draws = this.listVisible(state.cameraRenderState, options.renderDistance);
+			this.partNs[3] = System.nanoTime() - t4;
 			if (draws == 0) {
 				return false;
 			}
 			if (FAIL_PASS > 0L && this.lastPass + 1L == FAIL_PASS) {
 				LodNative.failNextPass(ctx);
 			}
+			long t5 = System.nanoTime();
 			long pass = LodNative.drawPass(
 				ctx, this.mtlColor, this.mtlDepth, this.frame, draws,
 				clearColor.x(), clearColor.y(), clearColor.z(), clearColor.w(), BenchDriver.currentFrameIndex());
+			this.partNs[4] = System.nanoTime() - t5;
 			if (pass <= 0L) {
 				if (this.drawFailures++ < 5) {
 					Olivine.LOG.warn("The LOD pass was not drawn: code {}", pass);
@@ -680,6 +811,15 @@ public final class LodRenderer implements MainPass.Drawer {
 				}
 			}
 			FrameHooks.addLodCpuNs(System.nanoTime() - start);
+			long took = System.nanoTime() - start;
+			if (ThreadRules.DEBUG && took > SLOW_FRAME_NS && this.slowFramesLogged < 20) {
+				// What a long frame of the LOD's went into, for the debug log.
+				this.slowFramesLogged++;
+				Olivine.LOG.info("A long frame of the LOD's: {} us; list of land {} us, meshes taken {} us, ranking {} us, walk {} us, pass {} us; "
+						+ "{} sections known, {} drawn",
+					took / 1000L, this.partNs[0] / 1000L, this.partNs[1] / 1000L, this.partNs[2] / 1000L, this.partNs[3] / 1000L,
+					this.partNs[4] / 1000L, this.all.size(), this.lastSections);
+			}
 		}
 	}
 
@@ -750,6 +890,10 @@ public final class LodRenderer implements MainPass.Drawer {
 	}
 
 	private final long[] loadStats = new long[2];
+	/** The parts of the frame in hand: the files' list, meshes taken, ranking, walk, pass. Debug log only. */
+	private final long[] partNs = new long[5];
+	private int slowFramesLogged;
+	private static final long SLOW_FRAME_NS = 2_000_000L;
 
 	/** For the debug log: the cap, and what the last ranking found. Render thread. */
 	public String capNow() {
@@ -782,11 +926,12 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.freeNow(update.range);
 				continue;
 			}
-			Node node = this.node(LodStore.sectionLevel(update.key), LodStore.sectionX(update.key), LodStore.sectionZ(update.key));
-			if (node.askedQuads > 0) {
-				this.askedBytes -= (long) node.askedQuads * QuadList.BYTES;
-				node.askedQuads = 0;
+			if (update.noLand) {
+				this.takeNoLand(update);
+				continue;
 			}
+			Node node = this.node(LodStore.sectionLevel(update.key), LodStore.sectionX(update.key), LodStore.sectionZ(update.key));
+			this.answered(node);
 			if (node.meshed && node.stamp > update.stamp) {
 				// Two workers meshed the same section and the older result came last.
 				this.freeNow(update.range);
@@ -806,6 +951,8 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.retire(node.range);
 			}
 			node.dropped = false;
+			node.fresh = false;
+			node.noLand = false;
 			// A mesh that read the store before one that was refused lacks what that one saw: the section takes it,
 			// and is still asked for again. The refused mesh's size stays what having it would take.
 			boolean older = update.stamp < node.refusedStamp;
@@ -835,6 +982,34 @@ public final class LodRenderer implements MainPass.Drawer {
 				}
 			}
 		}
+	}
+
+	/**
+	 * A worker found no land for a section, in memory or in the files: the files lost it, as to the disk cap, or
+	 * never had it. A section known only by the request is left alone. One that still holds a mesh keeps it, and is
+	 * no longer asked for. One without a mesh is no longer wanted: the section above, which counts it among its
+	 * quarters, is drawn in its place, as while a mesh is late.
+	 */
+	private void takeNoLand(MeshUpdate update) {
+		Node node = this.byKey.get(update.key);
+		if (node == null) {
+			return;
+		}
+		this.answered(node);
+		if (node.meshed && node.stamp > update.stamp) {
+			return;
+		}
+		this.noLandSeen++;
+		this.setWanted(node, false);
+		node.fresh = false;
+		if (node.range != null) {
+			return;
+		}
+		node.meshed = false;
+		node.dropped = false;
+		node.noLand = true;
+		node.knownQuads = 0;
+		node.stamp = update.stamp;
 	}
 
 	// ---- the cap -----------------------------------------------------------
@@ -976,9 +1151,10 @@ public final class LodRenderer implements MainPass.Drawer {
 				this.firstMissing++;
 			}
 			if (node.askedQuads > 0 && this.rankFrame - node.askedFrame > ASK_TIMEOUT_FRAMES) {
-				// Nothing came of it: a worker found nothing to mesh, or the work was forgotten.
+				// Nothing came of it: the work was forgotten, as when the world changed. Every request is answered.
 				this.askedBytes -= (long) node.askedQuads * QuadList.BYTES;
 				node.askedQuads = 0;
+				this.askedNodes--;
 			}
 			if (node.range != null && keepRank >= this.dropFromSquared && droppable(node)) {
 				// The three beside it share its rank: they go now too, so that the section above is not drawn
@@ -1001,8 +1177,12 @@ public final class LodRenderer implements MainPass.Drawer {
 					this.askedBytes += bytes;
 					node.askedQuads = quads;
 					node.askedFrame = this.rankFrame;
+					node.askedNs = System.nanoTime();
+					this.askedNodes++;
 					this.askedAgain++;
 					this.ask.accept(node.key);
+				} else if (askRank < this.askUnderSquared) {
+					this.wantedUnaskedInRound++;
 				}
 			}
 			int quads = node.range != null ? node.range.count() : node.wanted ? node.knownQuads : 0;
@@ -1044,6 +1224,8 @@ public final class LodRenderer implements MainPass.Drawer {
 				}
 			}
 		}
+		this.wantedUnasked = this.wantedUnaskedInRound;
+		this.wantedUnaskedInRound = 0;
 		this.rankedBytes = total;
 		this.nearBytes = near;
 		this.keptBytes = sum;
@@ -1217,7 +1399,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		for (int quarter = 0; quarter < 4; quarter++) {
 			Node child = node.children[quarter];
 			if ((node.quarters >> quarter & 1) != 0 && (child == null || !hasMesh(child))) {
-				if (child != null && child.wanted) {
+				if (child != null && child.wanted && !child.fresh) {
 					return 2;
 				}
 				missing = 1;

@@ -212,6 +212,11 @@ public final class RegionFile implements Closeable {
 		return this.size;
 	}
 
+	/** A section's length before compression, as its entry says; 0 where there is none. */
+	public int rawLength(int index) {
+		return this.has(index) ? this.raw[index] : 0;
+	}
+
 	public boolean has(int index) {
 		return this.unreadable == null && this.offset[index] != 0;
 	}
