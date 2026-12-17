@@ -81,6 +81,11 @@ public final class DiskIo {
 	private static final double CAP_DOWN_TO = 0.9;
 	/** A file written this recently is deleted at the cap only when nothing else is left: it is the land the player is on. */
 	private static final long RECENT_MS = 120_000L;
+	/**
+	 * Nor is a file of the open dimension that comes this near, in blocks, to where the player was when the world
+	 * was opened. Without its land the level above would be drawn right past the game's terrain, and over it.
+	 */
+	private static final int NEAR_BLOCKS = 1_024;
 	/** The I/O thread stops reading while this many loads wait for a worker. */
 	private static final int MAX_LOADS_WAITING = 64;
 	/** Region files kept open at once, per world. */
@@ -700,8 +705,8 @@ public final class DiskIo {
 	/**
 	 * Keeps the files of the world, all its dimensions together, under the disk cap. Over it, files are deleted
 	 * until they take 90% of it: level 0 first, the file written longest ago first, then level 1, and so on, so
-	 * the coarse land of the horizon goes last. A file written in the last two minutes goes only when nothing else
-	 * is left. Only Olivine's own region files are deleted. The sections of a deleted file are no longer read;
+	 * the coarse land of the horizon goes last. A file written in the last two minutes, or one that comes within
+	 * 1,024 blocks of where the player was at opening, goes only when nothing else is left. Only Olivine's own region files are deleted. The sections of a deleted file are no longer read;
 	 * asked for, they answer that there is no land, and the section above is drawn in their place.
 	 *
 	 * @param atOpen whether the world is being opened: the other dimensions are listed then, and the total said
@@ -711,8 +716,9 @@ public final class DiskIo {
 		if (!Files.isDirectory(world.root)) {
 			return;
 		}
-		record Entry(Path path, int level, long size, long modified) { }
+		record Entry(Path path, int level, long size, long modified, boolean keep) { }
 		List<Entry> all = new ArrayList<>();
+		long now = System.currentTimeMillis();
 		long[] total = {0L};
 		long[] here = {0L};
 		Files.walkFileTree(world.root, new SimpleFileVisitor<>() {
@@ -720,7 +726,11 @@ public final class DiskIo {
 			public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
 				Matcher m = FILE.matcher(file.getFileName().toString());
 				if (attributes.isRegularFile() && m.matches()) {
-					all.add(new Entry(file, Integer.parseInt(m.group(1)), attributes.size(), attributes.lastModifiedTime().toMillis()));
+					int level = Integer.parseInt(m.group(1));
+					long modified = attributes.lastModifiedTime().toMillis();
+					boolean keep = now - modified < RECENT_MS || file.getParent().equals(world.folder)
+						&& nearStart(world, level, Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)));
+					all.add(new Entry(file, level, attributes.size(), modified, keep));
 					total[0] += attributes.size();
 					if (file.getParent().equals(world.folder)) {
 						here[0] += attributes.size();
@@ -737,13 +747,10 @@ public final class DiskIo {
 		if (total[0] <= DISK_CAP) {
 			return;
 		}
-		long now = System.currentTimeMillis();
-		// Finest level first, the one written longest ago first; recent files after all the others.
+		// Finest level first, the one written longest ago first; recent files and those near the player after all the others.
 		all.sort((a, b) -> {
-			boolean ra = now - a.modified < RECENT_MS;
-			boolean rb = now - b.modified < RECENT_MS;
-			if (ra != rb) {
-				return ra ? 1 : -1;
+			if (a.keep != b.keep) {
+				return a.keep ? 1 : -1;
 			}
 			return a.level != b.level ? Integer.compare(a.level, b.level) : Long.compare(a.modified, b.modified);
 		});
@@ -788,6 +795,16 @@ public final class DiskIo {
 		this.diskBytes = world.diskBytes;
 		Olivine.LOG.info("Olivine: the land of {} took {} MB, over the disk cap of {} MB; {} files deleted, {} of each level from 0 to 4, now {} MB",
 			world.saveName, before >> 20, DISK_CAP >> 20, deleted, java.util.Arrays.toString(byLevel), total[0] >> 20);
+	}
+
+	/** Whether a region file of the open dimension comes within NEAR_BLOCKS of where the player was at opening. */
+	private static boolean nearStart(World world, int level, int regionX, int regionZ) {
+		long size = (long) RegionFile.ALONG * LodStore.SECTION_SIZE << level;
+		long x0 = regionX * size;
+		long z0 = regionZ * size;
+		long dx = Math.max(0L, Math.max(x0 - world.startX, world.startX - (x0 + size)));
+		long dz = Math.max(0L, Math.max(z0 - world.startZ, world.startZ - (z0 + size)));
+		return dx * dx + dz * dz < (long) NEAR_BLOCKS * NEAR_BLOCKS;
 	}
 
 	private void closed(World world, Long2ObjectOpenHashMap<ChunkColumns> storeForCheck) {
