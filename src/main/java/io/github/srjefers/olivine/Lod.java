@@ -364,9 +364,9 @@ public final class Lod {
 		if (disk != null) {
 			// Written by the I/O thread, with the chunks still being built; nothing here waits for it.
 			io.close(disk, DiskIo.dumping() ? old::landForCheck : null);
-			if (waitingForLight > 0) {
-				Olivine.LOG.info("Left {} with {} chunks still waiting for their light; they are not kept", disk.folder, waitingForLight);
-			}
+			Olivine.LOG.info("Left {} with {} chunks still waiting for their light, which are not kept; {} copied as they unloaded, {} not copied "
+				+ "past the frame's budget, {} not copied for want of light, since the game started",
+				disk.folder, waitingForLight, capture.copiedAtUnload, capture.skippedAtUnload, capture.droppedAtUnload);
 			disk = null;
 		}
 		long cleared = System.nanoTime();
@@ -392,9 +392,10 @@ public final class Lod {
 		if (level != null) {
 			disk = openFiles(level, next);
 		}
-		// No work of this world has begun yet: the capture of its first chunk comes after this.
-		store = new LodStore(RAM_CAP, Lod::otherBytes, next, disk != null);
+		// No work of this world has begun yet: the capture of its first chunk comes after this. The files go first:
+		// a worker that sees the new store and has to wait for land finds the files to ask it of.
 		diskForWorkers = disk;
+		store = new LodStore(RAM_CAP, Lod::otherBytes, next, disk != null);
 		long end = System.nanoTime();
 		enteredNs = end;
 		loadReported = false;
@@ -539,7 +540,7 @@ public final class Lod {
 
 	/** Figures for the benchmark's CSV header. Main thread. */
 	private static String describe() {
-		return "chunks_copied=" + capture.copied + " unlit=" + capture.copiedUnlit + " at_unload=" + capture.copiedAtUnload + " dropped_at_unload=" + capture.droppedAtUnload
+		return "chunks_copied=" + capture.copied + " unlit=" + capture.copiedUnlit + " at_unload=" + capture.copiedAtUnload + " dropped_at_unload=" + capture.droppedAtUnload + " skipped_at_unload=" + capture.skippedAtUnload
 			+ " forgotten=" + capture.forgotten + " max_copy_us=" + capture.maxCopyNs / 1000L
 			+ " chunks_built=" + built.get() + " build_avg_us=" + buildNs.get() / Math.max(1L, built.get()) / 1000L
 			+ " levels_avg_us=" + levelsNs.get() / Math.max(1L, built.get()) / 1000L + " trees=" + (LevelBuilder.THIN_TREES ? "thinned" : "solid")
