@@ -89,6 +89,8 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 
 **Phase 2, session 7 is done** (2026-12-17), and the phase is ready for you to judge. Paced, the GPU runs at its lowest clock step most of the time, so the pass's 1.78 ms is about 0.4 ms at the top clock: under the GPU limit of 0.5 ms at the median, and at it at p99. Each exit criterion is judged in a table, with its figure and its run, and the GPU limit is put to you with its options and a recommendation. What it measured is in [results/phase-2.md](results/phase-2.md).
 
+**Phase 3, session 1 is done** (2026-12-17). A single-player world's land is kept in region files of one level each, written by one I/O thread a few seconds after capture and when the world is left, and read back when it is opened again: after a restart the horizon is back about 2.3 seconds after joining. Damaged files, a folder that cannot be written, a full disk and a kill in a write were each forced once and cost only their own land. What it built and measured is in [results/phase-3.md](results/phase-3.md).
+
 ## Fixes before phase 2
 
 Decided 2026-12-09, from the review of 2026-12-07. The findings are in [results/review-2026-12-07.md](results/review-2026-12-07.md), and the numbers below are its numbers. Results go to `results/fixes-before-phase-2.md`.
