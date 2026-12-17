@@ -43,12 +43,17 @@ public final class ChunkCapture {
 	private long generation;
 	/** A running estimate of what one copy costs, so a frame does not start one it has no time for. */
 	private long typicalNs = 30_000L;
+	/** The frame whose copies at unload are counted in unloadNs, and the time they took. */
+	private int unloadFrame = -1;
+	private long unloadNs;
 
 	// Counters for the log and the benchmark.
 	public long copied;
 	public long copiedUnlit;
 	public long copiedAtUnload;
 	public long droppedAtUnload;
+	/** Chunks that unloaded while they waited, past the frame's budget for copies at unload, and were not copied. */
+	public long skippedAtUnload;
 	public long forgotten;
 	public long copyNs;
 	public long waitedFrames;
@@ -82,6 +87,18 @@ public final class ChunkCapture {
 		Waiting w = this.waiting.get(key);
 		if (w != null && w.chunk == chunk) {
 			this.waiting.remove(key);
+			if (this.unloadFrame != this.frame) {
+				this.unloadFrame = this.frame;
+				this.unloadNs = 0L;
+			}
+			if (this.unloadNs >= BUDGET_NS) {
+				// The game can unload hundreds of chunks in one frame, as when the player is moved far away. The
+				// copies at unload get the frame's budget again, and what is past it is not copied: it was still
+				// waiting for its light, and is taken when the player comes back.
+				this.skippedAtUnload++;
+				return;
+			}
+			long start = System.nanoTime();
 			// The game has switched the chunk's light off by now. The light data itself is still there when the
 			// server has just taken the chunk away, and gone when the chunk fell out of range earlier, as after
 			// a teleport. So the copy asks for the light and is kept only if it found some: a copy without light
@@ -91,6 +108,7 @@ public final class ChunkCapture {
 			} else {
 				this.droppedAtUnload++;
 			}
+			this.unloadNs += System.nanoTime() - start;
 		}
 	}
 

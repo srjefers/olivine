@@ -306,8 +306,9 @@ public final class DiskIo {
 	}
 
 	/** A world left: its last chunks are written and its files closed. Render thread; touches no file. */
-	public void close(World world, Long2ObjectOpenHashMap<ChunkColumns> storeForCheck) {
-		this.post(() -> this.closed(world, storeForCheck));
+	public void close(World world, java.util.function.Supplier<Long2ObjectOpenHashMap<ChunkColumns>> storeForCheck) {
+		// The store's land, for the debug switch that checks the files, is taken on the I/O thread, not here.
+		this.post(() -> this.closed(world, storeForCheck == null ? null : storeForCheck.get()));
 	}
 
 	/**

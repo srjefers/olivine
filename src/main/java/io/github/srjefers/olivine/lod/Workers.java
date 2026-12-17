@@ -39,17 +39,25 @@ import java.util.function.LongConsumer;
 public final class Workers<B> {
 	private final ConcurrentLinkedQueue<B> builds = new ConcurrentLinkedQueue<>();
 	private final AtomicInteger buildCount = new AtomicInteger();
-	private final ConcurrentLinkedQueue<Long> meshes = new ConcurrentLinkedQueue<>();
-	private final ConcurrentHashMap.KeySetView<Long, Boolean> meshQueued = ConcurrentHashMap.newKeySet();
-	/** Mesh requests made for later: the section, and the time on System.nanoTime from which a worker takes it. */
-	private final ConcurrentHashMap<Long, Long> later = new ConcurrentHashMap<>();
+	/**
+	 * The requests for meshes of one world. A change of world puts new ones in place, which takes no lock and
+	 * does not wait; the old ones are left to the collector.
+	 */
+	private static final class Requests {
+		final ConcurrentLinkedQueue<Long> meshes = new ConcurrentLinkedQueue<>();
+		final ConcurrentHashMap.KeySetView<Long, Boolean> meshQueued = ConcurrentHashMap.newKeySet();
+		/** Mesh requests made for later: the section, and the time on System.nanoTime from which a worker takes it. */
+		final ConcurrentHashMap<Long, Long> later = new ConcurrentHashMap<>();
+		/** Meshes the render thread asked for, which a worker passes on to requestMesh. */
+		final ConcurrentLinkedQueue<Long> asked = new ConcurrentLinkedQueue<>();
+	}
+
+	private volatile Requests requests = new Requests();
 	/** No request made for later is due before this time; Long.MAX_VALUE when there is none. */
 	private final AtomicLong nextDue = new AtomicLong(Long.MAX_VALUE);
 	private final ConcurrentLinkedQueue<Runnable> chores = new ConcurrentLinkedQueue<>();
 	private final ConcurrentLinkedQueue<Runnable> loads = new ConcurrentLinkedQueue<>();
 	private final AtomicInteger loadCount = new AtomicInteger();
-	/** Meshes the render thread asked for, which a worker passes on to requestMesh. */
-	private final ConcurrentLinkedQueue<Long> asked = new ConcurrentLinkedQueue<>();
 	private final Semaphore work = new Semaphore(0);
 	private final Thread[] threads;
 	private volatile boolean running = true;
@@ -79,7 +87,8 @@ public final class Workers<B> {
 						if (!woken) {
 							continue;
 						}
-						for (Long key = this.asked.poll(); key != null; key = this.asked.poll()) {
+						Requests r = this.requests;
+						for (Long key = r.asked.poll(); key != null; key = r.asked.poll()) {
 							this.requestMesh(key);
 						}
 						Runnable chore = this.chores.poll();
@@ -99,10 +108,10 @@ public final class Workers<B> {
 							load.run();
 							continue;
 						}
-						Long key = this.meshes.poll();
+						Long key = r.meshes.poll();
 						if (key != null) {
 							// Taken out before meshing, so a change that arrives meanwhile asks again.
-							this.meshQueued.remove(key);
+							r.meshQueued.remove(key);
 							mesh.accept(key);
 						}
 					} catch (InterruptedException e) {
@@ -136,7 +145,8 @@ public final class Workers<B> {
 	}
 
 	public int waitingMeshes() {
-		return this.meshQueued.size() + this.later.size();
+		Requests r = this.requests;
+		return r.meshQueued.size() + r.later.size();
 	}
 
 	/** Puts land read from the files into the store, after the builds. The I/O thread. */
@@ -159,14 +169,15 @@ public final class Workers<B> {
 
 	/** Asks for a section's mesh from the render thread: takes no lock. */
 	public void requestMeshFromRenderThread(long sectionKey) {
-		this.asked.add(sectionKey);
+		this.requests.asked.add(sectionKey);
 		this.work.release();
 	}
 
 	/** Workers, and threads other than the render thread: the set that merges requests can take a lock. */
 	public void requestMesh(long sectionKey) {
-		if (this.meshQueued.add(sectionKey)) {
-			this.meshes.add(sectionKey);
+		Requests r = this.requests;
+		if (r.meshQueued.add(sectionKey)) {
+			r.meshes.add(sectionKey);
 			this.work.release();
 		}
 	}
@@ -177,7 +188,7 @@ public final class Workers<B> {
 	 */
 	public void requestMeshLater(long sectionKey, long delayNs) {
 		long due = System.nanoTime() + delayNs;
-		if (this.later.putIfAbsent(sectionKey, due) == null) {
+		if (this.requests.later.putIfAbsent(sectionKey, due) == null) {
 			this.nextDue.accumulateAndGet(due, Math::min);
 			// Wakes a worker, which then sleeps no longer than until this is due.
 			this.work.release();
@@ -192,11 +203,12 @@ public final class Workers<B> {
 		}
 		// Reset first: a request added while this runs lowers the time again, here or in requestMeshLater.
 		this.nextDue.set(Long.MAX_VALUE);
-		for (var entry : this.later.entrySet()) {
+		ConcurrentHashMap<Long, Long> later = this.requests.later;
+		for (var entry : later.entrySet()) {
 			long due = entry.getValue();
 			if (due > now) {
 				this.nextDue.accumulateAndGet(due, Math::min);
-			} else if (this.later.remove(entry.getKey(), entry.getValue())) {
+			} else if (later.remove(entry.getKey(), entry.getValue())) {
 				this.requestMesh(entry.getKey());
 			}
 		}
@@ -210,11 +222,6 @@ public final class Workers<B> {
 	 * find their world gone and only give back what they counted.
 	 */
 	public void clear() {
-		while (this.meshes.poll() != null) {
-			// Each one is taken out of the set below.
-		}
-		this.asked.clear();
-		this.meshQueued.clear();
-		this.later.clear();
+		this.requests = new Requests();
 	}
 }

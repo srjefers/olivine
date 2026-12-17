@@ -128,26 +128,45 @@ public final class Lod {
 		}
 	}
 
-	private static final LodStore store = new LodStore(RAM_CAP, Lod::otherBytes);
+	/** The store of the world being built; a change of world puts a new one in place. */
+	private static volatile LodStore store = new LodStore(RAM_CAP, Lod::otherBytes, 0L, false);
 	/** Heap bytes of land read and not yet in the store; of the workers' quad lists. */
 	private static final AtomicLong loadBytes = new AtomicLong();
 	private static final AtomicLong bufferBytes = new AtomicLong();
-	/** Sections being read, the meshes that wait for each, the meshes waiting, and those waiting their turn. Guarded by parkLock. */
-	private static final Object parkLock = new Object();
-	private static final Set<Long> reading = ConcurrentHashMap.newKeySet();
-	private static final Map<Long, Set<Long>> waiters = new java.util.HashMap<>();
-	private static final Set<Long> parkedForReads = new java.util.HashSet<>();
-	private static final java.util.LinkedHashSet<Long> deferred = new java.util.LinkedHashSet<>();
-	/** The sizes of the three sets above, published under parkLock for the render thread, which never takes it. */
-	private static volatile int parkedNow;
-	private static volatile int deferredNow;
-	private static volatile int readingNow;
+	/**
+	 * For one world: the sections being read, the meshes that wait for each, the meshes waiting, and those
+	 * waiting their turn, guarded by the object's own lock. A change of world puts a new one in place, so the
+	 * render thread never takes the lock: it reads the sizes, published under it.
+	 */
+	private static final class Parking {
+		final long generation;
+		final Set<Long> reading = new java.util.HashSet<>();
+		final Map<Long, Set<Long>> waiters = new java.util.HashMap<>();
+		final Set<Long> parkedForReads = new java.util.HashSet<>();
+		final java.util.LinkedHashSet<Long> deferred = new java.util.LinkedHashSet<>();
+		volatile int parkedNow;
+		volatile int deferredNow;
+		volatile int readingNow;
+
+		Parking(long generation) {
+			this.generation = generation;
+		}
+
+		/** Under the object's lock. */
+		void publish() {
+			this.parkedNow = this.parkedForReads.size();
+			this.deferredNow = this.deferred.size();
+			this.readingNow = this.reading.size();
+		}
+	}
+
+	private static volatile Parking parking = new Parking(0L);
 	private static final AtomicLong readsAsked = new AtomicLong();
 	private static final AtomicLong goneAnswers = new AtomicLong();
 	private static final AtomicLong generation = new AtomicLong();
 	private static final ThreadLocal<Bench> benches = ThreadLocal.withInitial(Bench::new);
 	/** Sections asked for before the renderer could store meshes. */
-	private static final Set<Long> parked = ConcurrentHashMap.newKeySet();
+	private static volatile Set<Long> parked = ConcurrentHashMap.newKeySet();
 	/** Orders the meshes of one section: a mesh with a higher stamp read the store later. */
 	private static final AtomicLong meshStamp = new AtomicLong();
 	private static final AtomicLong buildNs = new AtomicLong();
@@ -321,30 +340,35 @@ public final class Lod {
 		}
 	}
 
-	/** Starts over for another world or dimension, or for none. Render thread. */
+	/**
+	 * Starts over for another world or dimension, or for none. Render thread. It takes no lock that a worker or
+	 * the I/O thread can hold: the old world's requests for meshes, its sets of meshes waiting for land and its
+	 * store are put aside whole and new ones put in their place, and what a worker still does for the old world
+	 * is refused by its generation. The I/O thread writes the old world's last chunks and opens the new one's
+	 * files; nothing here waits for it.
+	 */
 	private static void enter(ClientLevel newLevel) {
-		long next = generation.incrementAndGet();
+		long start = System.nanoTime();
+		long next = generation.get() + 1L;
 		int waitingForLight = capture.waiting();
-		capture.reset(next);
+		// The requests go before the generation moves on: a request a worker makes for the old world in between
+		// lands in the new ones, and the mesh made for it in the new world costs a mesh and nothing more.
 		workers.clear();
-		parked.clear();
-		synchronized (parkLock) {
-			reading.clear();
-			waiters.clear();
-			parkedForReads.clear();
-			deferred.clear();
-			publishParked();
-		}
-		Long2ObjectOpenHashMap<ChunkColumns> old = store.clear(next, false, DiskIo.dumping());
+		parked = ConcurrentHashMap.newKeySet();
+		parking = new Parking(next);
+		generation.set(next);
+		capture.reset(next);
+		LodStore old = store;
 		diskForWorkers = null;
 		if (disk != null) {
 			// Written by the I/O thread, with the chunks still being built; nothing here waits for it.
-			io.close(disk, old);
+			io.close(disk, DiskIo.dumping() ? old::landForCheck : null);
 			if (waitingForLight > 0) {
 				Olivine.LOG.info("Left {} with {} chunks still waiting for their light; they are not kept", disk.folder, waitingForLight);
 			}
 			disk = null;
 		}
+		long cleared = System.nanoTime();
 		seen = newLevel;
 		String failure = renderer.failure();
 		if (newLevel == null) {
@@ -361,15 +385,21 @@ public final class Lod {
 			inactiveReason = "";
 			level = newLevel;
 		}
+		int meshesHeld = renderer.sectionCount();
 		renderer.reset(next, newLevel == null ? 0 : newLevel.getMinY());
+		long reset = System.nanoTime();
 		if (level != null) {
 			disk = openFiles(level, next);
-			// No work of this world has begun yet: the capture of its first chunk comes after this.
-			store.setHasFiles(next, disk != null);
-			diskForWorkers = disk;
 		}
-		enteredNs = System.nanoTime();
+		// No work of this world has begun yet: the capture of its first chunk comes after this.
+		store = new LodStore(RAM_CAP, Lod::otherBytes, next, disk != null);
+		diskForWorkers = disk;
+		long end = System.nanoTime();
+		enteredNs = end;
 		loadReported = false;
+		Olivine.LOG.info("The LOD's change of world took {} us on the render thread: {} us to put the old world's work aside, {} us for the renderer "
+				+ "to let go of {} meshes, {} us to open the new world",
+			(end - start) / 1000L, (cleared - start) / 1000L, (reset - cleared) / 1000L, meshesHeld, (end - reset) / 1000L);
 		if (newLevel != null) {
 			Olivine.LOG.info("LOD {} in {}", level == null ? "inactive (" + inactiveReason + ")" : "started", newLevel.dimension().identifier());
 		}
@@ -466,16 +496,10 @@ public final class Lod {
 			FIRST_MESHES, slowestLaterMesh, io.summary());
 	}
 
-	/** Publishes the sizes of the sets of meshes that wait for land. Under parkLock. */
-	private static void publishParked() {
-		parkedNow = parkedForReads.size();
-		deferredNow = deferred.size();
-		readingNow = reading.size();
-	}
-
 	/** True when no chunk waits to be copied, built, read from the files or meshed. Main thread; takes no lock. */
 	private static boolean idle() {
-		boolean noneWaiting = parkedNow == 0 && deferredNow == 0 && readingNow == 0;
+		Parking p = parking;
+		boolean noneWaiting = p.parkedNow == 0 && p.deferredNow == 0 && p.readingNow == 0;
 		return capture.waiting() == 0 && workers.waitingBuilds() == 0 && workers.waitingMeshes() == 0 && parked.isEmpty()
 			&& workers.waitingLoads() == 0 && noneWaiting && (disk == null || !disk.loading());
 	}
@@ -534,7 +558,7 @@ public final class Lod {
 			+ " KB, waiting to be written " + (io.waitingBytes() >> 10) + " KB, read and not stored " + (loadBytes.get() >> 10)
 			+ " KB, lists of land " + ((io.indexBytes() + (r == null ? 0L : r.indexBytes())) >> 10) + " KB, workers' buffers "
 			+ (bufferBytes.get() >> 10) + " KB; let go of " + store.evictions() + " sections, " + (store.evictedBytes() >> 10)
-			+ " KB; asked of the I/O thread " + readsAsked.get() + ", meshes waiting for land " + parkedNow + " and their turn " + deferredNow
+			+ " KB; asked of the I/O thread " + readsAsked.get() + ", meshes waiting for land " + parking.parkedNow + " and their turn " + parking.deferredNow
 			+ ", answered with no land " + goneAnswers.get() + "; " + (r == null ? "" : r.askNow());
 	}
 
@@ -619,14 +643,15 @@ public final class Lod {
 			// Read for a world that is gone: the sets below belong to the new one, whose keys can be the same.
 			return;
 		}
+		Parking p = parking;
+		if (p.generation != builtFor) {
+			return;
+		}
 		Set<Long> woken;
-		synchronized (parkLock) {
-			if (builtFor != generation.get()) {
-				return;
-			}
-			reading.remove(key);
-			woken = waiters.remove(key);
-			publishParked();
+		synchronized (p) {
+			p.reading.remove(key);
+			woken = p.waiters.remove(key);
+			p.publish();
 		}
 		if (woken != null) {
 			for (Long mesh : woken) {
@@ -642,25 +667,26 @@ public final class Lod {
 	private static void park(long sectionKey, long builtFor, java.util.List<Long> missing) {
 		DiskIo.World world = diskForWorkers;
 		java.util.List<Long> toRead = new java.util.ArrayList<>(missing.size());
-		synchronized (parkLock) {
-			if (builtFor != generation.get()) {
-				// The world changed while the mesh was being made; its sets were emptied, and must stay so.
+		Parking p = parking;
+		if (p.generation != builtFor) {
+			// The world changed while the mesh was being made; the new world's sets are not for it.
+			return;
+		}
+		synchronized (p) {
+			if (!p.parkedForReads.contains(sectionKey) && p.parkedForReads.size() >= MAX_PARKED) {
+				p.deferred.add(sectionKey);
+				p.publish();
 				return;
 			}
-			if (!parkedForReads.contains(sectionKey) && parkedForReads.size() >= MAX_PARKED) {
-				deferred.add(sectionKey);
-				publishParked();
-				return;
-			}
-			parkedForReads.add(sectionKey);
+			p.parkedForReads.add(sectionKey);
 			for (Long key : missing) {
 				// Registered before the read is asked for, so that its answer cannot come in between unseen.
-				waiters.computeIfAbsent(key, k -> new java.util.HashSet<>()).add(sectionKey);
-				if (reading.add(key)) {
+				p.waiters.computeIfAbsent(key, k -> new java.util.HashSet<>()).add(sectionKey);
+				if (p.reading.add(key)) {
 					toRead.add(key);
 				}
 			}
-			publishParked();
+			p.publish();
 		}
 		if (world == null || world.generation != generation.get()) {
 			return;
@@ -675,16 +701,20 @@ public final class Lod {
 	 * A mesh has what it needs, or there is nothing to mesh: it no longer waits for land, and one mesh waiting its
 	 * turn goes. Each mesh that goes on lets one go, so the turns go on as long as meshes are made.
 	 */
-	private static void unparkForReads(long sectionKey) {
+	private static void unparkForReads(long sectionKey, long builtFor) {
+		Parking p = parking;
+		if (p.generation != builtFor) {
+			return;
+		}
 		Long next = null;
-		synchronized (parkLock) {
-			parkedForReads.remove(sectionKey);
-			java.util.Iterator<Long> it = deferred.iterator();
-			if (it.hasNext() && parkedForReads.size() < MAX_PARKED) {
+		synchronized (p) {
+			p.parkedForReads.remove(sectionKey);
+			java.util.Iterator<Long> it = p.deferred.iterator();
+			if (it.hasNext() && p.parkedForReads.size() < MAX_PARKED) {
 				next = it.next();
 				it.remove();
 			}
-			publishParked();
+			p.publish();
 		}
 		if (next != null) {
 			workers.requestMesh(next);
@@ -746,7 +776,7 @@ public final class Lod {
 			park(sectionKey, builtFor, bench.missing);
 			return;
 		}
-		unparkForReads(sectionKey);
+		unparkForReads(sectionKey, builtFor);
 		if (own < 0) {
 			return;
 		}

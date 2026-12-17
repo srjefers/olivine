@@ -60,15 +60,22 @@ public final class LodStore {
 	private long generation;
 	/** Whether this world has files to read from; without them a section not in memory has no land. */
 	private boolean hasFiles;
-	private volatile long evictions;
-	private volatile long evictedBytes;
+	/** Sections let go of at the cap since the game started, in any world's store, and their bytes. */
+	private static final java.util.concurrent.atomic.AtomicLong EVICTIONS = new java.util.concurrent.atomic.AtomicLong();
+	private static final java.util.concurrent.atomic.AtomicLong EVICTED_BYTES = new java.util.concurrent.atomic.AtomicLong();
 	/** The RAM cap, in bytes, and the bytes the rest of the LOD keeps in RAM besides the store. */
 	private final long cap;
 	private final LongSupplier otherBytes;
 
-	public LodStore(long cap, LongSupplier otherBytes) {
+	/**
+	 * A store for one world. A change of world makes a new one, so the render thread never empties a store
+	 * whose lock a worker may hold; what a worker still does with the old one is refused by its generation.
+	 */
+	public LodStore(long cap, LongSupplier otherBytes, long generation, boolean hasFiles) {
 		this.cap = cap;
 		this.otherBytes = otherBytes;
+		this.generation = generation;
+		this.hasFiles = hasFiles;
 	}
 
 	/** The key of a chunk. */
@@ -222,7 +229,7 @@ public final class LodStore {
 			long key = this.sections.firstLongKey();
 			Sec sec = this.sections.removeFirst();
 			int level = sectionLevel(key);
-			this.evictedBytes += sec.bytes;
+			EVICTED_BYTES.addAndGet(sec.bytes);
 			if (sec.chunks != null) {
 				for (ChunkColumns c : sec.chunks) {
 					if (c != null) {
@@ -231,7 +238,7 @@ public final class LodStore {
 				}
 			}
 			this.bytes -= sec.bytes;
-			this.evictions++;
+			EVICTIONS.incrementAndGet();
 		}
 		this.sectionsHeld = this.sections.size();
 	}
@@ -354,11 +361,9 @@ public final class LodStore {
 		return old;
 	}
 
-	/** Says whether the world entered last has files to read from. Before any work of that world. */
-	public synchronized void setHasFiles(long forGeneration, boolean has) {
-		if (forGeneration == this.generation) {
-			this.hasFiles = has;
-		}
+	/** The land held, chunk by chunk, for the debug switch that checks the files against it. Not the render thread. */
+	public synchronized Long2ObjectOpenHashMap<ChunkColumns> landForCheck() {
+		return this.byChunk();
 	}
 
 	/** The land held, chunk by chunk, with the levels each chunk has in memory. */
@@ -407,13 +412,13 @@ public final class LodStore {
 		return this.coarseBytes;
 	}
 
-	/** Sections let go of at the cap since the game started, and their bytes. */
+	/** Sections let go of at the cap since the game started, in every world, and their bytes. */
 	public long evictions() {
-		return this.evictions;
+		return EVICTIONS.get();
 	}
 
 	public long evictedBytes() {
-		return this.evictedBytes;
+		return EVICTED_BYTES.get();
 	}
 
 	public long cap() {
