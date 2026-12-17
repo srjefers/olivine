@@ -95,6 +95,8 @@ Exit criteria use the benchmark and the limits in DESIGN.md.
 
 **Phase 3, session 3 is done** (2026-12-17). Where the finest level holds only part of a section's land, the coarser section is drawn whole, so the trench the disk cap could leave is gone. The render thread takes no lock of a worker's in a frame or at a change of world, a change takes it 1.0 to 1.6 ms with a whole horizon held, and over a change the LOD adds no late frame that the game alone does not have, give or take one. What it built and measured is in [results/phase-3.md](results/phase-3.md).
 
+**Phase 3, session 4 is done** (2026-12-17), and the phase is ready for you to judge. The RAM cap is 128 MB by default, chosen from flights over a whole horizon: a larger cap draws nothing more and makes the collector's pauses late frames. Joining a whole horizon adds 0 to 2 late frames to the game's own 4 or 5. The 30-minute loop over a whole horizon held the RAM counted under its halved cap in every frame and the files under a disk cap set just above them, which acted once during a write; nothing of the LOD's grew. Over a whole horizon the LOD's pass makes late frames at the paced clock, which the judgement puts to you with the GPU cost. Each exit criterion is judged in a table, with its figure and its run. What it measured is in [results/phase-3.md](results/phase-3.md).
+
 ## Fixes before phase 2
 
 Decided 2026-12-09, from the review of 2026-12-07. The findings are in [results/review-2026-12-07.md](results/review-2026-12-07.md), and the numbers below are its numbers. Results go to `results/fixes-before-phase-2.md`.

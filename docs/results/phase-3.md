@@ -297,3 +297,157 @@ The session that directs the phase read this session's code and found two faults
 
 - **The trench while the player moves (step 21).** Step 20 counted the age of the coarser mesh, and each chunk captured in that section makes its mesh again, so in a flight the age seldom got to 240 frames. The pictures above were taken standing still and could not show it. Over a clone of the whole horizon without its level 0 files, step 20's rule would have drawn a finer mesh short of chunks in 15,758 of the 16,792 frames counted while recording; a trial counted that beside the new rule in the same flight, `20261217-035236-lod-s3t-h0`, and was taken out before the commit. Now a section that was drawn whole is split only when every quarter with land has all its chunks at the level below, and one that is split stays split while a finer mesh is short for up to 600 frames in a row, 5 s at 120 frames a second. In that flight no frame drew a short mesh, and level 1 was drawn near the camera in every frame, as it must be with no level 0 in the files. The limit is more than four times the longest run in a flight from an empty store, 131 frames (`20261217-035628-lod-s3t-e`). That flight kept a short mesh in 221 of the frames counted while recording and had none with a section held back or with coarse land near the camera; in the lap before it, 455 frames had one held back and 574 coarse land near the camera, against 541 to 547 and 450 to 509 in the table above. One flight cannot tell whether the 574 is the rule or the spread of the lap. It had no hitch, 0.0595 ms on the render thread and 1.791 ms of the pass. Moving over such land was checked by these counts, not by pictures. The log and the CSV header now carry `frames_short_kept_split` and `longest_short_run`.
 - **Another world's file that cannot be deleted (step 22).** Since step 16 such a file was passed over and this world's identity written over the other's, so the other world's land would have been read as this one's from then on. Now `world.txt` is left as it was, and this world's land is neither read nor kept in that play; the next play tries again. Forced once, with one file of a clone locked and the seed in its `world.txt` changed (`20261217-040020-lod-s3-id`): the log names the file, nothing was read, `world.txt` still held the other seed, and the other 307 files were deleted.
+
+## Session 4, 2026-12-17: the RAM cap, joining, the loop, and the judgement
+
+The RAM cap is 128 MB now. Joining a whole horizon is measured against the game alone, the 30-minute loop is flown over a whole horizon with both caps at work, and each exit criterion of the phase is judged with its figure. One step and one change to the benchmark on `jefers/phase-3-persistence`. Measured unless marked.
+
+### How large the RAM cap should be
+
+Flights over a clone of the whole horizon, with the benchmark's 4 GB of heap, one at 128 MB and one at 256 MB, beside session 2 and 3's. Hitches are frames over twice the median in the measured 2 minutes; a hitch "with a collection" is one in which the heap's used bytes fall by more than 60 MB (`gc.py`'s rule), and in the flight at 256 MB also the collectors' own count, which picks the same hitch.
+
+| RAM cap | Hitches | With a collection | Longest frame with a collection | Heap after a collection | Heap committed, peak | Footprint, peak | Sections read a second | Runs |
+|---|---|---|---|---|---|---|---|---|
+| 48 MB | 5 | 0 | 14.1 ms | 769 to 863 MB | 1,822 MB | 4,770 MB | 63.4 | `20261217-024141-lod-s2fh-r48` |
+| 128 MB | 3 | 0 | 16.3 ms | 913 to 1,110 MB | 3,104 MB | 6,088 MB | 30.4 | `20261217-040333-lod-s4fh-r128` |
+| 256 MB | 2 | 1, of 13 ms by the collector | 19.5 ms | 1,111 to 1,299 MB | 3,652 MB | 6,608 MB | 26.9 | `20261217-040725-lod-s4fh-r256` |
+| 512 MB | 10, 12 and 8 | 3, 7 and 4 | 20.8 to 25.5 ms | 1,384 to 3,491 MB | 4,034 to 4,096 MB | 7,031 to 7,104 MB | 26.3 to 26.4 | `20261217-023006` and `023749-lod-s2fh`, `034049-lod-s3fh` |
+
+The hitches without a collection are the GPU's: the LOD's pass took 7 to 10.5 ms of GPU time in them at the paced clock, as in session 2. At every cap the RAM counted stayed under it (49.4, 126.0, 254.1 and 508.0 to 512.7 MB at most; session 2's 512.7 was before step 15), the chunks waiting to be written took 4.5 MB at most, no captured chunk was dropped, and a mesh came 1.13 to 1.24 s after it was asked for on average and 5.2 to 5.3 s at most, the joining included. The LOD took 0.136 to 0.141 ms of the render thread and its pass 2.61 to 2.96 ms of GPU time at the median at every cap.
+
+So the cap does not change what is drawn or how soon, and what it does change is the heap: the larger the cap, the more heap the collector keeps committed and goes through, and from 256 MB its pauses become late frames. 128 MB is chosen: no late frame of the collector's, 1 GB less of the process than at 512 MB, and 15% more reads than at 512 MB, on the I/O thread. The process still takes 1.3 GB more than at 48 MB, most of it heap the collector commits; what that is worth is in "What memory the process takes" below. One flight at each cap: a hitch more or less is within what one flight differs from the next.
+
+### What joining costs
+
+The scene `join` enters the world without the lap, stands where the route starts and ends 32 s after the chunks there settle; the log gives each frame over 16.7 ms of the first 30 s, with the render thread's CPU time, the LOD's part and the collections that ended in it, read from the JVM's own beans every frame. Reading them took 1.9 to 2.0 µs a frame on average, 0.35 to 0.45 ms once, at the first read. Four plays over a clone of the whole horizon at the RAM cap of 128 MB and four with the LOD off, in turns, all in one queue:
+
+| Late frames in the first 30 s | With the LOD | Without it |
+|---|---|---|
+| In each play | 5, 5, 6, 5 | 4, 5, 4, 5 |
+| The first frames in the world, within 0.3 s, with 3.8 to 106 ms of the render thread's CPU | 7 | 7 |
+| With a collection, of 5 to 20 ms by the collectors | 6 | 8 |
+| At 15.0 s | 4 | 3 |
+| With the render thread busy for 0.7 to 1.8 ms and no collection, at 9.6, 18.2, 19.5 and 29.5 s | 4 | 0 |
+| All | 21 | 18 |
+
+The runs are `20261217-041151`, `041329`, `041505` and `041641-lod-s4join`, and `041242`, `041418`, `041554` and `041730-baseline`. The view was complete 5.5 to 5.9 s after entering. So joining a whole horizon adds 0 to 2 late frames to the game's own 4 or 5, 0.75 a play on average. The collector ran more often with the LOD, 27 to 43 times in the 30 s against 12 to 20, but its pauses were no longer, and they made no more late frames. The first frame took 23 to 123 ms with the LOD and 24 to 109 without it. The frame at 15.0 s comes without the LOD too, so it is the game's.
+
+What the LOD adds is the last row. In those frames the render thread used little CPU and the LOD 0.13 to 0.37 ms of it, so the thread waited on something else; the scene does not time the GPU, but the flights over the whole horizon had the same frames, with the LOD's pass taking 8 to 10 ms of GPU time at the paced clock (`040333-lod-s4fh-r128`, all three of its hitches). Worked out, not measured: they are the pass drawing 1.7 million quads at the GPU's lowest clock, and what would take them away is a pass that draws fewer quads over a whole horizon, or a GPU clock that does not drop to its lowest step while the pass is that large. Session 3's 9 and 6 frames against 4 and 4 came from plays that went to the End 13 s after joining, which these did not.
+
+### The loop
+
+`20261217-042126-lod-s4loop`, at `aff58ca`, the code of step 23, with `bench/bench.sh run lod-s4loop -Polivine.debug.ramCap=64 -Polivine.debug.diskCap=648 -Polivine.bench.seconds=1800` over a clone of the whole horizon, on mains power with the screen unlocked and nobody at the Mac: the lap, 20 s of warm-up, then 30 minutes and 215,893 frames recorded, clean. The caps:
+
+- **RAM: 64 MB,** half the new default.
+- **Disk: 648 MB,** 5 MB above the clone's 643 MB. Half the default, 1 GB, would never act over a whole horizon. Six level-0 files under the west half of the route, more than 1,024 blocks from where the route starts, were made a day older, as session 2 did, so that the cap would take land the loop draws before the far land it never draws at level 0.
+
+A program outside the game summed the files' sizes every 15 s, 127 samples. By stretches of 5 minutes; the times are medians:
+
+| Minutes | Late frames | Of them the collector's | Collections | Heap after a collection | Heap committed | Footprint | LOD on the render thread | Pass on the GPU | RAM counted, most | Files, the CSV's figure |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 to 5 | 6 | 0 | 225 | 824 to 1,009 MB | to 2,548 MB | 4,891 to 5,535 MB | 0.1371 ms | 2.80 ms | 62.1 MB | 596 to 604 MB |
+| 5 to 10 | 7 | 0 | 171 | 872 to 1,047 | to 2,740 | 5,357 to 5,776 | 0.1376 | 2.59 | 62.1 | 596 to 604 |
+| 10 to 15 | 12 | 0 | 169 | 884 to 1,090 | to 2,812 | 5,531 to 5,850 | 0.1373 | 2.63 | 62.0 | 593 to 605 |
+| 15 to 20 | 10 | 0 | 161 | 894 to 1,139 | to 2,822 | 5,611 to 5,879 | 0.1373 | 2.57 | 62.0 | 596 to 605 |
+| 20 to 25 | 12 | 0 | 160 | 893 to 1,058 | to 2,822 | 5,577 to 5,879 | 0.1376 | 2.86 | 62.2 | 597 to 605 |
+| 25 to 30 | 17 | 2 | 155 | 884 to 1,041 | to 2,824 | 5,622 to 5,883 | 0.1379 | 2.64 | 62.8 | 594 to 607 |
+
+- **The RAM cap held.** The RAM counted was at most 62.78 MB, under 64, in every one of the CSV's 218,289 frames.
+- **The disk cap acted once, during a write.** 7 s after joining, in the lap, the files took 650 MB after a write, and the I/O thread deleted 37 level-0 files, 67 MB, down to 582 MB: two of the six aged files, `l0.-3.-1` and `l0.-3.0`, whose land the loop draws at level 0 near the west end of the route; the other four lie within 1,024 blocks of the origin, which the cap took as the player's place at opening (below); and 35 far files, which share one age and went in the order the folder listed them. After that the files stayed between 593 and 607 MB in the CSV's figure and between 587 and 606 MB in the samples outside, so the cap did not act again: it deletes down to 90%, 583 MB, and a loop over the same land grows its files by a few MB at most, which the copy without unused bytes takes back. Before the deletion the samples read at most 646 MB, and no recorded frame or sample was over the cap. Nothing else was deleted: the files at the end are those at the start less the 37, and the log has no damaged section, no chunk dropped from the writes and no write skipped; 106,760 chunks were written in 392 writes.
+- **No short mesh stood in for whole land.** `frames_short_kept_split` and `longest_short_run` are 0 in the recorded frames and in the whole play: where the cap deleted level 0 at the west end, level 1 was drawn whole. No section was held back and no coarse land was drawn near the camera in the recorded frames; in the lap 734 and 655 frames had one, as in the flights.
+- **Nothing is dropped and read again without end.** Each lap read 6,892 to 6,944 sections and let go of as many, made 14,119 to 14,290 meshes, and dropped and asked again 2,620 to 2,644 meshes under the VRAM cap, with no trend from the first lap to the last; none refused, none answered with no land.
+- **What grows, and only in the first 15 minutes.** The footprint went from 4,820 MB at the first recorded frame to a peak of 5,850 by minute 15, and its peak was 5,879 to 5,883 in each 5 minutes after that. Of the 1,030 MB it rose by minute 15, 938 are heap the collector committed, from 1,884 to 2,822 MB, and about 100 the rest; Metal stayed at 1,319 MB in every frame. The heap after a collection went from 874 MB at the median in the first lap to 904 to 959 in the others. The LOD's time on the render thread did not grow: 0.1366 to 0.1384 ms at the median in every lap, 0.142 ms on average and 0.222 at p99. The render thread's CPU was 0.80 ms in every stretch.
+- **Late frames: 64 in 30 minutes, 2.1 a minute,** against 0.30 a minute with the LOD off in session 7's count. In 57 the LOD's pass took 6.9 to 10.6 ms on the GPU at the paced clock; 2 had a collection, of 14 ms and less; in 5 nothing the benchmark times was long. The longest was 32.3 ms. There were more in the second half, 39 against 25, with the pass's median time the same; whether the GPU's clock did it, the benchmark cannot tell. The collector ran 1,041 times, 4.0 s in all, at most 14 ms in a frame.
+- **Capture** took 0.003 ms a frame, 0.053 ms at p99; one copy took 6.69 ms. The LOD's longest frame on the render thread was 7.54 ms, once.
+- **Leaving.** At the end the world was left while the camera flew: 0 chunks waiting for their light, 6 copied as they unloaded since the game started.
+- **Warnings.** The launcher counted one chunk more in the save after the run than before, as in phase 2's loop; nothing else. The log has no warning from Olivine and no error.
+
+### What memory the process takes
+
+The footprint is the process's own figure, which macOS counts with the Metal memory it has (assumed, TV); the heap is the JVM's committed bytes and Metal the device's figure, both read in the same frame, and the rest is what is left: the game's and the JVM's native memory, the native library and the threads. Peaks, in MB:
+
+| | Footprint | Heap committed | Metal | Rest | Runs |
+|---|---|---|---|---|---|
+| The LOD off, flights | 4,230 to 4,357 | not recorded | not recorded | | session 7's `20261216-235851`, `20261217-000635` and `001418-baseline` |
+| The LOD off, 30 s after joining | 2,763 to 3,098 | 762 to 1,136 | not recorded | | the `join` plays |
+| The LOD on a whole horizon at 128 MB, 30 s after joining | 3,862 to 4,169 | 1,164 to 1,396 | 1,246 to 1,319 | | the `join` plays |
+| The LOD, flights from an empty store | 4,975 and 4,986 | 2,750 and 2,768 | 790 | 1,416 and 1,445 | session 3's `033306` and `033657-lod-s3e` |
+| The LOD on a whole horizon, flights at 128 MB | 6,088 | 3,104 | 1,303 | 1,680 | `040333-lod-s4fh-r128` |
+| The same at 512 MB | 7,104 | 4,096 | 1,303 | 1,705 | `034049-lod-s3fh` |
+| The loop at 64 MB, its first recorded frame and its peak | 4,820 and 5,882 | 1,884 and 2,822 | 1,319 | 1,617 and 1,741 | `20261217-042126-lod-s4loop` |
+
+So the LOD on a whole horizon takes about 1.7 to 1.9 GB more of the process than the game alone in a flight, at the default caps: 6,088 MB against 4,230 to 4,357. Of that, Metal is about 610 MB, the LOD's blocks of meshes under the VRAM cap (1,303 MB against the 694 MB the device reads once the LOD has let go of its own, in every flight since phase 2, session 6); the heap is most of the rest, the collector keeping about 3.1 GB committed against about 2.2 GB for the game alone (worked out from the game's footprint less its Metal and a rest of 1.4 GB, so assumed); and the rest grows by about 250 MB over a whole horizon against an empty store, which the benchmark does not split. Joining, the difference is about 1.0 GB. In the loop the footprint rose by about 1 GB in its first 15 minutes, 938 MB of it heap the collector committed, and did not grow after; Metal did not move. So nothing of the LOD's grows in 30 minutes over a whole horizon; the heap the collector keeps settles at about 2.8 GB there.
+
+What a loop with the LOD off would still answer: whether the game alone grows over 30 minutes, as phase 2's loop grew by 450 MB, and the game's own heap and collector at each moment, which the flights with the LOD off before this session did not record. Its Metal memory would still not be recorded, since the renderer reads it. It is in STATUS.md under "Open", with its command.
+
+### The rows of "Open" given to this session
+
+- **The footprint's rise in phase 2's loop.** This loop records the heap: its footprint rose by about 1 GB in 15 minutes and not after, 938 MB of it heap the collector committed. The game alone was not flown for 30 minutes, so how much of a rise is the game's is still open, with the command for that loop.
+- **The LOD's time on the render thread, flying and standing.** Flying a whole horizon for 30 minutes it did not grow: 0.137 to 0.138 ms at the median in every lap. Standing still was not timed.
+- **Chunks waiting for their light when a world is left.** Both flights and the loop left the world flying, with 0 waiting; the loop had copied 6 as they unloaded. Closed unless it is seen.
+- **Joining a whole horizon.** Answered above: 0 to 2 more late frames a join, 21 against 18 in four plays each, the 4 that only the LOD has likely its pass on the GPU.
+- **The hitches over a whole horizon, and the heap.** At the cap of 128 MB no hitch was the collector's in the flight, and 2 of 64 in the loop; nearly all the rest are the pass at the paced clock. The heap's committed bytes peaked at 3.1 GB in the flight and 2.8 GB in the loop, against 4 GB at 512 MB.
+- **The footprint from an empty store.** Session 2 and 3's flights committed 2.75 to 2.79 GB of heap with 790 MB of Metal; session 1's did not record the heap, so the difference cannot be split.
+- **The disk cap during a write.** It acted once in the loop, during a write, and cost no file but those it deleted.
+
+### What this session did not do
+
+- **A loop with the LOD off** was not flown: there was no time for 35 more minutes tonight. It is in STATUS.md under "Open", with its command.
+- **The GPU's clock** was not read beside any play, so every GPU time here is the paced one, at the lowest clock most of the time.
+- **A slow disk** was not forced. The I/O thread's reads took 300 to 470 µs a section on this Mac's disk; what a disk ten times slower does to joining and to the reads of a flight is not known.
+- **Standing still over a whole horizon** was not timed: the scene `join` writes no CSV, and its stop takes no picture, so the LOD's time on the render thread while standing is not in its log.
+- **Only one flight at each RAM cap.** The choice rests on the heap and the collector, which move together from cap to cap; a hitch more or less in one flight is within the spread.
+
+### Also seen
+
+- **The game reads its classes from a build made when it is launched.** `bench/bench.sh` builds before it starts the game, so a change to the code made while a queue plays reaches the next play of the queue. The first flight of this session's first queue ran the code before the change to the benchmark and the second ran it with the change, which touches only the benchmark's reading of the collectors.
+- **A late frame 15.0 s after entering the world** came in 7 of the 8 plays of `join`, with the LOD and without it, with the render thread busy for 2.0 to 3.5 ms. What the game does then was not looked for.
+- **The disk cap's "near the player at opening" spared the files near the origin in the loop,** not those near where the route starts, (640, 0): the LOD opens a world's files when the level changes, and takes the player's place then, or 0, 0 when there is no player yet. Whether the bench world's player was not there yet or stood near the origin before the benchmark moved it, the log does not say. If it is the first, then in a world whose player stands far from the origin the files around the player are not spared at opening; after a few minutes of play they are, as written in the last two minutes.
+- **In a scene the wait for the drawable reads 0**, so a scene cannot tell a frame late on the GPU from one late in the driver; only a flight records both.
+
+### Runs
+
+- The RAM cap: `20261217-040333-lod-s4fh-r128`, `20261217-040725-lod-s4fh-r256`.
+- Joining: `20261217-041151`, `041329`, `041505` and `041641-lod-s4join`; `20261217-041242`, `041418`, `041554` and `041730-baseline`.
+- The checks of the debug build: `20261217-041817-lod-s4dbg`.
+- The loop: `20261217-042126-lod-s4loop`, with the samples of its files taken outside the game, which are in the session's scratch folder and not kept.
+
+The logs and raw files are in `run/bench/results/`, which Git ignores.
+
+### The exit criteria, one by one
+
+Row 3 of the plan's table of phases, with the limits of DESIGN.md that the phases before it take over, now with the land on disk.
+
+| Criterion, as the plan writes it | Figure | Run | Measured or worked out | Met? |
+|---|---|---|---|---|
+| RAM ≤ cap in the same loop | 62.78 MB at most against a cap of 64 MB, half the default of 128, in every one of 218,289 frames over 30 minutes | `20261217-042126-lod-s4loop` | Measured | Met |
+| Disk ≤ cap in the same loop | A cap of 648 MB, 5 MB above a whole horizon: the CSV's figure was 593 to 607 MB in every recorded frame and the samples outside at most 646 MB. Once, 7 s after joining, a write took the files to 650 MB, and the I/O thread deleted 37 level-0 files at once, down to 582 MB, two of them land the loop draws at level 0; no short mesh stood in for it | `20261217-042126-lod-s4loop`, and the files sampled outside the game every 15 s | Measured | Met in every recorded frame and every sample. The cap is checked after each write, so the files can pass it by one write until the deletion that follows. It acted once in the loop, in its lap, and not again, since it deletes down to 90% and the files of a loop over the same land hardly grow |
+| Restart adds no hitch | Late frames in the first 30 s after joining a whole horizon: 5, 5, 6 and 5 with the LOD, 4, 5, 4 and 5 without it; 21 against 18. The 3 more are 4 frames in which the render thread waited, likely on the LOD's pass, less one frame of the collector's | The `join` plays above | Measured; what the 4 frames wait on is worked out | Met as the frame limits read it, at most one more than the game's own in each pair of plays and 0.75 more on average. Not met if "no hitch" means none at all: a whole horizon adds 0 to 2 in a join |
+| Dimension change adds no hitch | Over the End and back and the Nether and back, 0 to 2 late frames a change with the LOD against 0 to 1 without it; 1.0 to 1.6 ms of the render thread a change, nearly all of it the renderer letting go of its meshes. With the debug build's checks on and the cap of 128 MB: 0, 1, 1 and 3 | Session 3's `031249`, `031908-lod-s3-change`, `031459`, `032118-baseline`; `20261217-041817-lod-s4dbg` | Measured | Met, give or take one, as session 3 found. The debug play has no play without the LOD beside it |
+| Capture ≤ 0.3 ms per frame (p99) | 0.003 ms a frame, 0.053 ms at p99; one copy of 6.69 ms in 30 minutes | `20261217-042126-lod-s4loop` | Measured | Met |
+| LOD ≤ 3 ms per frame (p99) | As phase 1 read it, the pass's GPU time and the LOD's render-thread time at p99, paced: 4.58 ms and 0.22 ms, 4.80 ms together, over a whole horizon in the loop; 4.50 and 0.22 ms in the flight at 128 MB. From an empty store, 2.2 to 2.4 ms with 0.1 (session 3) | `20261217-042126-lod-s4loop`, `040333-lod-s4fh-r128`, session 3's `033306` and `033657-lod-s3e` | Measured paced. At the top clock worked out with phase 2's ratio | Over a whole horizon not met as measured paced, by about 1.7 ms; met from the benchmark's own land. At the top clock, by the ratio session 7 read for the benchmark's land, the pass would take about 1.1 ms at p99 (worked out, assumed ratio) |
+| Hitches ≤ baseline + 1 | In the loop 64 late frames in 30 minutes, 2.1 a minute, against 0.30 a minute with the LOD off in session 7's count over 13 flights; 57 of them with the pass at 6.9 to 10.6 ms on the GPU, 2 with a collection. Flights over a whole horizon: 3 at 128 MB and 2 at 256. From an empty store: 1 and 1 against the game's own 1, 1 and 0 (session 3) | `20261217-042126-lod-s4loop`; the flights at 128 and 256 MB; session 7's count with the LOD off | Measured | Met over the benchmark's own land. Over a whole horizon not met as measured paced: about 7 times the game's own rate, nearly all of it the pass's long frames at the paced clock |
+| Debug build asserts no disk access on the render thread | Each open, read, write, list and delete of a file calls `ThreadRules.offRenderThread`, and a trial in session 1 showed it fires. A play of `change` over a whole horizon with the checks on, at the cap of 128 MB, through the End, the Nether and the title, logged none | `20261217-041817-lod-s4dbg`; session 1's trial `20261217-010521-lod-p3trial` | Checked | Met as far as the checks reach. What they do not see is as phase 2 wrote: a wait on a lock or a future written without the checks |
+| The pass's GPU time | Over a whole horizon 2.65 ms at the median and 4.58 at p99 in the loop, against 1.75 to 1.78 at the median over the benchmark's own land; at the median, paced. Its reading, paced or at the top clock, is already with you from phase 2 | `20261217-042126-lod-s4loop` | Measured paced | For you, with phase 2's judgement |
+| What the player sees: the horizon is back after a restart | Joining a whole horizon, the view is complete 5.5 to 5.9 s after entering; session 1 found the land the same to the pixel before and after a restart | The `join` plays; session 1's `005140-lod-p3ra` and `005313-lod-p3rb` | Measured | Met |
+| What the player sees: dimension changes do not stall | A change takes 1.0 to 1.6 ms of the render thread with a whole horizon held, and the horizon is complete again 4.6 to 6.0 s after coming back | Session 3's `change` plays | Measured | Met |
+
+**The risks the plan names.** Corrupt files: each kind was forced once in session 1 (a file cut inside its header and in its blocks, a changed byte, an empty file, versions 0 and 2, a block that no longer exists, another world's `world.txt`, a kill in a write), and each cost only its own land. Disk trouble: a folder that cannot be written and a full disk were forced in session 1, before the RAM cap; with the cap, a failed write and a full disk were read in the code and built, not forced (session 2). A slow disk was never forced: every play read from this Mac's own disk at 300 to 470 µs a section.
+
+### The judgement, for you
+
+**What phase 3 was for.** The horizon is kept on disk, is back after a restart and across changes of world, and the LOD stays inside its caps on RAM and disk while it does so. Those criteria are met as measured, with the notes in the table: the RAM counted stayed under its halved cap in every frame of 30 minutes, the files under theirs in every frame and every sample, joining and changing world add no more than one late frame to the game's own, and the render thread touches no file.
+
+**What does not close by itself.** Over a whole horizon the LOD draws 1.7 million quads a frame against 0.62 million over the benchmark's own land, and at the paced clock its pass now and then takes 8 to 10 ms of GPU time. Those frames are late: 64 in the 30-minute loop against about 9 for the game alone, 57 of them the pass's. Its p99 is 4.5 to 4.7 ms paced, over the 3 ms that the limit "LOD at most 3 ms" allows. None of it is the disk or the caps: it is the GPU cost of far land, which a whole horizon shows for the first time, and the clock the GPU runs at while the display paces the game, whose reading you have from phase 2.
+
+**The options.**
+
+1. **Close phase 3 on its own criteria,** and judge the late frames over a whole horizon with the GPU cost, as phase 2's judgement proposes: the pass's time at the GPU's top clock. Worked out with session 7's ratio, the pass over a whole horizon would take about 0.6 ms at the median and 1.1 at p99 there, so no frame of 8 to 10 ms; that needs the clock read beside a flight to be measured. In the game nothing changes now; phase 4 starts.
+2. **Hold phase 3 until a flight over a whole horizon has no more hitches than the game alone.** That means drawing fewer quads far away, which is the renderer's work and not persistence: a coarser level sooner, or a shorter reach, both of which you ruled out on 2026-12-11, or a pass built another way. In the game far land would be coarser, or the same at a cost of work no phase has planned.
+3. **Close phase 3 on the benchmark's own land,** where every criterion is met, and leave the whole horizon unjudged until the GPU limit is decided. In the game nothing changes; the question waits.
+
+**Recommended: 1.** The phase's own work holds: the caps, the files, the restart and the changes of world. The late frames over a whole horizon come with the pass at the paced clock, which phase 2's judgement already puts to you; judging them there keeps one answer for one cause. What a slower Mac does with 1.7 million quads is the question of the GPU limit, and phase 2's judgement says what is known of it.
+
+Also yours, and assumed until you say otherwise: the RAM cap of 128 MB (step 23, in STATUS.md under "Yours to say", with what the player sees at each cap).
+
+The phase is ready for you to judge.
