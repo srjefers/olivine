@@ -1343,9 +1343,9 @@ public final class LodRenderer implements MainPass.Drawer {
 		node.inRange = true;
 		if (node.level > 0) {
 			boolean near = nearSquared < this.splitSquared[node.level] && nearSquared < this.capSplitSquared[node.level];
-			int missing = near ? missingBelow(node) : 0;
+			int missing = near ? missingBelow(node, this.known.isEmpty()) : 0;
 			boolean present = hasMesh(node);
-			if (present && missing != 0) {
+			if (present && missing != 0 && missing != 3) {
 				this.heldBack++;
 				if (missing == 2) {
 					this.heldBackByCap++;
@@ -1392,9 +1392,13 @@ public final class LodRenderer implements MainPass.Drawer {
 
 	/**
 	 * 0 when every quarter of the section that has land has its mesh at the level below; 2 when one of them was
-	 * dropped or refused at the cap; 1 when one is late.
+	 * dropped or refused at the cap; 1 when one is late; 3 when the only ones missing will never come: the files
+	 * do not hold them and nothing was captured there, as when the disk cap deleted their file. The section is
+	 * drawn whole in each case other than 0.
+	 *
+	 * @param allKnown whether the files' list has all been taken, so that a section not known is not in the files
 	 */
-	private static int missingBelow(Node node) {
+	private static int missingBelow(Node node, boolean allKnown) {
 		int missing = 0;
 		for (int quarter = 0; quarter < 4; quarter++) {
 			Node child = node.children[quarter];
@@ -1402,7 +1406,11 @@ public final class LodRenderer implements MainPass.Drawer {
 				if (child != null && child.wanted && !child.fresh) {
 					return 2;
 				}
-				missing = 1;
+				if (child == null ? allKnown : child.noLand) {
+					missing = missing == 0 ? 3 : missing;
+				} else {
+					missing = 1;
+				}
 			}
 		}
 		return missing;
