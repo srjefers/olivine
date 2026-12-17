@@ -72,6 +72,15 @@ public final class DiskIo {
 	private static final int INDEX_BATCH = 4_096;
 	/** Heap bytes of one entry of the set of sections the files hold. */
 	private static final long INDEX_ENTRY_BYTES = 16L;
+	/**
+	 * The disk cap: the bytes the files of one world may take, all its dimensions together. The player's setting
+	 * comes with the others; until then {@code -Dolivine.debug.diskCap=n}, in MB, stands in for it.
+	 */
+	public static final long DISK_CAP = Math.max(16L, Long.getLong("olivine.debug.diskCap", 2048L)) << 20;
+	/** At the cap, files are deleted until the world's take this share of it, so that the next write does not start again. */
+	private static final double CAP_DOWN_TO = 0.9;
+	/** A file written this recently is deleted at the cap only when nothing else is left: it is the land the player is on. */
+	private static final long RECENT_MS = 120_000L;
 	/** The I/O thread stops reading while this many loads wait for a worker. */
 	private static final int MAX_LOADS_WAITING = 64;
 	/** Region files kept open at once, per world. */
@@ -137,6 +146,10 @@ public final class DiskIo {
 		private final LongOpenHashSet onDisk = new LongOpenHashSet();
 		long readsServed;
 		long readsNone;
+		/** Bytes of the files of the world's other dimensions, as last listed. */
+		long otherDimensionsBytes;
+		long capDeletedFiles;
+		long capDeletedBytes;
 		/** Files that could not be opened or written this play: their land is not written, the rest is. */
 		final Set<String> unwritable = new HashSet<>();
 		/** Sections the files held when the world was opened. */
@@ -386,6 +399,7 @@ public final class DiskIo {
 		}
 		try {
 			this.checkIdentity(world);
+			this.keepUnderCap(world, true);
 			this.diskBytes = this.listAndIndex(world);
 		} catch (IOException | RuntimeException e) {
 			world.writing = false;
@@ -683,6 +697,99 @@ public final class DiskIo {
 		return section;
 	}
 
+	/**
+	 * Keeps the files of the world, all its dimensions together, under the disk cap. Over it, files are deleted
+	 * until they take 90% of it: level 0 first, the file written longest ago first, then level 1, and so on, so
+	 * the coarse land of the horizon goes last. A file written in the last two minutes goes only when nothing else
+	 * is left. Only Olivine's own region files are deleted. The sections of a deleted file are no longer read;
+	 * asked for, they answer that there is no land, and the section above is drawn in their place.
+	 *
+	 * @param atOpen whether the world is being opened: the other dimensions are listed then, and the total said
+	 */
+	private void keepUnderCap(World world, boolean atOpen) throws IOException {
+		ThreadRules.offRenderThread("listing the land of a world for the disk cap");
+		if (!Files.isDirectory(world.root)) {
+			return;
+		}
+		record Entry(Path path, int level, long size, long modified) { }
+		List<Entry> all = new ArrayList<>();
+		long[] total = {0L};
+		long[] here = {0L};
+		Files.walkFileTree(world.root, new SimpleFileVisitor<>() {
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+				Matcher m = FILE.matcher(file.getFileName().toString());
+				if (attributes.isRegularFile() && m.matches()) {
+					all.add(new Entry(file, Integer.parseInt(m.group(1)), attributes.size(), attributes.lastModifiedTime().toMillis()));
+					total[0] += attributes.size();
+					if (file.getParent().equals(world.folder)) {
+						here[0] += attributes.size();
+					}
+				}
+				return FileVisitResult.CONTINUE;
+			}
+		});
+		world.otherDimensionsBytes = total[0] - here[0];
+		if (atOpen) {
+			Olivine.LOG.info("Olivine: the land of {} takes {} MB on disk in {} files, against a cap of {} MB", world.saveName,
+				total[0] >> 20, all.size(), DISK_CAP >> 20);
+		}
+		if (total[0] <= DISK_CAP) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		// Finest level first, the one written longest ago first; recent files after all the others.
+		all.sort((a, b) -> {
+			boolean ra = now - a.modified < RECENT_MS;
+			boolean rb = now - b.modified < RECENT_MS;
+			if (ra != rb) {
+				return ra ? 1 : -1;
+			}
+			return a.level != b.level ? Integer.compare(a.level, b.level) : Long.compare(a.modified, b.modified);
+		});
+		long target = (long) (DISK_CAP * CAP_DOWN_TO);
+		long before = total[0];
+		int deleted = 0;
+		int[] byLevel = new int[ChunkColumns.LEVELS];
+		for (Entry e : all) {
+			if (total[0] <= target) {
+				break;
+			}
+			String name = e.path.getFileName().toString();
+			boolean open = e.path.getParent().equals(world.folder);
+			if (open) {
+				RegionFile file = world.files.remove(name);
+				if (file != null) {
+					file.close();
+				}
+			}
+			ThreadRules.offRenderThread("deleting a region file at the disk cap");
+			Files.deleteIfExists(e.path);
+			total[0] -= e.size;
+			deleted++;
+			byLevel[e.level]++;
+			world.capDeletedFiles++;
+			world.capDeletedBytes += e.size;
+			if (open) {
+				world.diskBytes -= e.size;
+				Matcher m = FILE.matcher(name);
+				if (m.matches()) {
+					int rx = Integer.parseInt(m.group(2));
+					int rz = Integer.parseInt(m.group(3));
+					for (int i = 0; i < RegionFile.SECTIONS; i++) {
+						world.onDisk.remove(LodStore.sectionKey(e.level, rx * RegionFile.ALONG + i % RegionFile.ALONG, rz * RegionFile.ALONG + i / RegionFile.ALONG));
+					}
+				}
+			} else {
+				world.otherDimensionsBytes -= e.size;
+			}
+		}
+		this.indexBytes = world.onDisk.size() * INDEX_ENTRY_BYTES;
+		this.diskBytes = world.diskBytes;
+		Olivine.LOG.info("Olivine: the land of {} took {} MB, over the disk cap of {} MB; {} files deleted, {} of each level from 0 to 4, now {} MB",
+			world.saveName, before >> 20, DISK_CAP >> 20, deleted, java.util.Arrays.toString(byLevel), total[0] >> 20);
+	}
+
 	private void closed(World world, Long2ObjectOpenHashMap<ChunkColumns> storeForCheck) {
 		if (!this.open.remove(world)) {
 			return;
@@ -774,6 +881,13 @@ public final class DiskIo {
 			Olivine.LOG.warn("Olivine stops keeping land on disk for {} in this play: {}", world.folder, describe(e));
 		}
 		this.indexBytes = world.onDisk.size() * INDEX_ENTRY_BYTES;
+		if (world.writing && world.diskBytes + world.otherDimensionsBytes > DISK_CAP) {
+			try {
+				this.keepUnderCap(world, false);
+			} catch (IOException e) {
+				Olivine.LOG.warn("Olivine could not keep the land of {} under the disk cap: {}", world.saveName, describe(e));
+			}
+		}
 		long took = System.nanoTime() - start;
 		world.writeNs += took;
 		world.maxFlushNs = Math.max(world.maxFlushNs, took);
@@ -933,7 +1047,8 @@ public final class DiskIo {
 			+ " | written chunks=" + world.chunksWritten + " sections=" + world.sectionsWritten + " raw=" + world.bytesWritten
 			+ "B in " + world.flushes + " writes, " + world.writeNs / 1_000_000L + "ms (" + world.writeNs / Math.max(1L, world.sectionsWritten) / 1000L
 			+ "us a section, longest write " + world.maxFlushNs / 1_000_000L + "ms) writing=" + world.writing + " dropped=" + world.dropped
-			+ " skipped=" + world.skipped;
+			+ " skipped=" + world.skipped + " | disk cap " + (DISK_CAP >> 20) + " MB, other dimensions " + (world.otherDimensionsBytes >> 20)
+			+ " MB, deleted " + world.capDeletedFiles + " files, " + (world.capDeletedBytes >> 20) + " MB";
 	}
 
 	private static String describe(Throwable e) {
