@@ -173,6 +173,8 @@ public final class LodRenderer implements MainPass.Drawer {
 		int quarters;
 		int chunks;
 		long quarterChunks;
+		/** The frame in which the current mesh arrived. */
+		long meshedFrame;
 
 		/**
 		 * The lowest and highest height of any mesh this section or one under it has had, seam walls included.
@@ -271,6 +273,13 @@ public final class LodRenderer implements MainPass.Drawer {
 	 * mesh below, whatever number of chunks it holds, as before phase 3, session 3. For pictures of the difference.
 	 */
 	private static final boolean SPLIT_ANY_COUNT = Boolean.getBoolean("olivine.debug.anyCount");
+	/**
+	 * A section's mesh has been there this many frames, 2 s at 120 frames a second, before a finer mesh with fewer
+	 * chunks stops standing in for its quarter. While land is captured the finer mesh is often behind by chunks
+	 * that the game has just loaded, inside its own terrain, where nothing of the LOD is drawn; the coarser mesh is
+	 * then made again and again, so it stays younger than this.
+	 */
+	private static final int SHORT_AFTER_FRAMES = 240;
 	/** Debug: with {@code -Dolivine.debug.levelTint=true} each level above 0 is tinted with a colour of its own. */
 	private static final boolean LEVEL_TINT = Boolean.getBoolean("olivine.debug.levelTint");
 	/** Debug: with {@code -Dolivine.debug.noSeams=true} no seam wall is drawn, to see what the seam walls close. */
@@ -976,6 +985,7 @@ public final class LodRenderer implements MainPass.Drawer {
 			node.minHeight = update.minHeight;
 			node.maxHeight = update.maxHeight;
 			node.seamMinHeight = update.seamMinHeight;
+			node.meshedFrame = this.frameNumber;
 			node.quarters = LodStore.quarters(update.quarterChunks);
 			node.chunks = update.chunks;
 			node.quarterChunks = update.quarterChunks;
@@ -1357,7 +1367,7 @@ public final class LodRenderer implements MainPass.Drawer {
 		node.inRange = true;
 		if (node.level > 0) {
 			boolean near = nearSquared < this.splitSquared[node.level] && nearSquared < this.capSplitSquared[node.level];
-			int missing = near ? missingBelow(node, this.known.isEmpty()) : 0;
+			int missing = near ? missingBelow(node, this.known.isEmpty(), this.frameNumber) : 0;
 			boolean present = hasMesh(node);
 			if (present && missing != 0 && missing != 3) {
 				this.heldBack++;
@@ -1411,20 +1421,22 @@ public final class LodRenderer implements MainPass.Drawer {
 	 * the disk cap deleted their file, or the mesh below has fewer chunks than the section, as when the game
 	 * loaded a few chunks of such a file's land again. The section is drawn whole in each case other than 0.
 	 *
-	 * <p>A mesh below with fewer chunks is not waited for: while land is captured the finer level is meshed
-	 * first, and one that lags is meshed again as soon as its chunks come.
+	 * <p>A mesh below with fewer chunks is not waited for, and counts only once the section's own mesh has been
+	 * there {@link #SHORT_AFTER_FRAMES} frames: while land is captured the coarser mesh is made again and again,
+	 * and the finer one is behind by chunks the game has just loaded, inside its own terrain.
 	 *
 	 * @param allKnown whether the files' list has all been taken, so that a section not known is not in the files
 	 */
-	private static int missingBelow(Node node, boolean allKnown) {
+	private static int missingBelow(Node node, boolean allKnown, long frameNumber) {
 		int missing = 0;
+		boolean settled = !SPLIT_ANY_COUNT && frameNumber - node.meshedFrame > SHORT_AFTER_FRAMES;
 		for (int quarter = 0; quarter < 4; quarter++) {
 			Node child = node.children[quarter];
 			if ((node.quarters >> quarter & 1) == 0) {
 				continue;
 			}
 			if (child != null && hasMesh(child)) {
-				if (!SPLIT_ANY_COUNT && child.chunks < LodStore.quarterCount(node.quarterChunks, quarter)) {
+				if (settled && child.chunks < LodStore.quarterCount(node.quarterChunks, quarter)) {
 					missing = missing == 0 ? 3 : missing;
 				}
 			} else {
