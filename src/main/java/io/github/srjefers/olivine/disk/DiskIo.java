@@ -12,8 +12,10 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
@@ -27,6 +29,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
@@ -64,6 +67,8 @@ public final class DiskIo {
 	private static final long BUILDS_WAIT_NS = 5_000_000_000L;
 	private static final Pattern FILE = Pattern.compile("l([0-4])\\.(-?\\d+)\\.(-?\\d+)\\.olr");
 	private static final String IDENTITY = "world.txt";
+	/** The form of world.txt as written; anything else is a damaged file. */
+	private static final Pattern IDENTITY_FORM = Pattern.compile("seed=-?\\d{1,19}\nsave-folder-created-seconds=-?\\d{1,19}\n");
 
 	/** Where the land read goes: the workers, through their loads. */
 	public interface Sink {
@@ -315,18 +320,34 @@ public final class DiskIo {
 	/**
 	 * The save folder's age and the seed, kept beside the land. A world
 	 * deleted and made again under the same name has a younger folder, so
-	 * the land kept for the old one is deleted, every dimension of it.
+	 * the land kept for the old one is deleted, every dimension of it. The
+	 * age is kept in whole seconds: the file system keeps a fraction, which
+	 * Java reads today as zero and a later Java might not.
 	 */
 	private void checkIdentity(World world) throws IOException {
 		ThreadRules.offRenderThread("checking the files' world");
-		long created = Files.readAttributes(world.saveFolder, BasicFileAttributes.class).creationTime().toMillis();
-		String expected = "seed=" + world.seed + "\nsave-folder-created=" + created + "\n";
+		long created = Files.readAttributes(world.saveFolder, BasicFileAttributes.class).creationTime().to(TimeUnit.SECONDS);
+		String expected = "seed=" + world.seed + "\nsave-folder-created-seconds=" + created + "\n";
 		Path identity = world.root.resolve(IDENTITY);
-		String found = Files.exists(identity) ? Files.readString(identity, StandardCharsets.UTF_8) : null;
+		String found = null;
+		boolean damaged = false;
+		if (Files.exists(identity)) {
+			try {
+				// Bytes that are not UTF-8 become replacement characters here, and the file then does not match the form.
+				found = new String(Files.readAllBytes(identity), StandardCharsets.UTF_8);
+				damaged = !IDENTITY_FORM.matcher(found).matches();
+			} catch (IOException e) {
+				found = describe(e);
+				damaged = true;
+			}
+		}
 		if (expected.equals(found)) {
 			return;
 		}
-		if (found != null) {
+		if (damaged) {
+			// A damaged file costs only itself: a world made again with a damaged file as well is far rarer than the damage alone.
+			Olivine.LOG.warn("Olivine: {} cannot be read as Olivine writes it; it is written again and the land kept is kept", identity);
+		} else if (found != null) {
 			int deleted = this.deleteLand(world.root);
 			Olivine.LOG.info("Olivine: the land kept under {} was another world's ({}), now {}; {} files deleted",
 				world.root, found.replace('\n', ' ').trim(), expected.replace('\n', ' ').trim(), deleted);
@@ -337,36 +358,29 @@ public final class DiskIo {
 		Files.move(temporary, identity, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 	}
 
-	/** Deletes Olivine's own files under a save's folder of land, and nothing else. */
+	/**
+	 * Deletes Olivine's own region files in every folder under a save's
+	 * folder of land, and nothing else. A dimension's path may hold slashes,
+	 * so its folder may lie at any depth. Links are not followed, so nothing
+	 * outside the folder is touched.
+	 */
 	private int deleteLand(Path root) throws IOException {
 		ThreadRules.offRenderThread("listing the land to delete");
-		int deleted = 0;
-		try (DirectoryStream<Path> namespaces = Files.newDirectoryStream(root, Files::isDirectory)) {
-			for (Path namespace : namespaces) {
-				try (DirectoryStream<Path> dimensions = Files.newDirectoryStream(namespace, Files::isDirectory)) {
-					for (Path dimension : dimensions) {
-						deleted += this.deleteRegionFiles(dimension);
-					}
-				}
-			}
-		}
-		return deleted;
-	}
-
-	private int deleteRegionFiles(Path folder) throws IOException {
-		int deleted = 0;
-		try (DirectoryStream<Path> files = Files.newDirectoryStream(folder, "l*.olr*")) {
-			for (Path file : files) {
+		int[] deleted = {0};
+		Files.walkFileTree(root, new SimpleFileVisitor<>() {
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
 				String name = file.getFileName().toString();
 				String base = name.endsWith(".tmp") ? name.substring(0, name.length() - 4) : name;
-				if (FILE.matcher(base).matches()) {
+				if (attributes.isRegularFile() && FILE.matcher(base).matches()) {
 					ThreadRules.offRenderThread("deleting a region file");
 					Files.delete(file);
-					deleted++;
+					deleted[0]++;
 				}
+				return FileVisitResult.CONTINUE;
 			}
-		}
-		return deleted;
+		});
+		return deleted[0];
 	}
 
 	/** Lists the world's files and hands their land to the workers, the coarsest level first and the nearest first. Returns the bytes of the files. */

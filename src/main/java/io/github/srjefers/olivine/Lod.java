@@ -301,7 +301,14 @@ public final class Lod {
 		String saveName = save.getFileName().toString();
 		Path root = (LOD_DIR.isBlank() ? mc.gameDirectory.toPath().resolve("olivine").resolve("lod") : Path.of(LOD_DIR)).resolve(saveName);
 		Identifier dimension = level.dimension().identifier();
-		Path folder = root.resolve(dimension.getNamespace()).resolve(dimension.getPath());
+		Path folder;
+		try {
+			// The game's own way to a dimension's folder: a path may hold slashes, and one that leaves the root is refused. No file is touched.
+			folder = dimension.resolveAgainst(root);
+		} catch (IllegalStateException e) {
+			Olivine.LOG.warn("The LOD of {} is not kept on disk: {}", dimension, e.getMessage());
+			return null;
+		}
 		int x = mc.player == null ? 0 : mc.player.getBlockX();
 		int z = mc.player == null ? 0 : mc.player.getBlockZ();
 		long seed;
