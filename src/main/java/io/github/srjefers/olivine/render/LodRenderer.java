@@ -110,11 +110,12 @@ public final class LodRenderer implements MainPass.Drawer {
 	 * A finished mesh from a worker. A null range means the section has nothing to draw.
 	 *
 	 * @param runEnd where each run of quads ends, as QuadList.runEnds gives it
-	 * @param quarters which quarters of the section had a chunk when it was meshed, as LodStore.quarters gives it
+	 * @param chunks how many chunks the section had when it was meshed
+	 * @param quarterChunks how many chunks each quarter of the section had then, as LodStore.quarterChunks gives them; 0 at level 0
 	 */
 	public record MeshUpdate(
-		long key, long generation, long stamp, QuadArena.Range range, int[] runEnd, int minHeight, int maxHeight, int seamMinHeight, int quarters,
-		int quads, boolean refused, boolean noLand) { }
+		long key, long generation, long stamp, QuadArena.Range range, int[] runEnd, int minHeight, int maxHeight, int seamMinHeight, int chunks,
+		long quarterChunks, int quads, boolean refused, boolean noLand) { }
 
 	/** Part of the list of sections that the files hold: their keys, and each one's length before compression. */
 	private static final class Known {
@@ -168,7 +169,10 @@ public final class LodRenderer implements MainPass.Drawer {
 		int minHeight;
 		int maxHeight;
 		int seamMinHeight;
+		/** Which quarters had a chunk when the mesh was made, bit 0 for the first, and how many chunks the section and each quarter had. */
 		int quarters;
+		int chunks;
+		long quarterChunks;
 
 		/**
 		 * The lowest and highest height of any mesh this section or one under it has had, seam walls included.
@@ -262,6 +266,11 @@ public final class LodRenderer implements MainPass.Drawer {
 	 * real land, so only level 0 is drawn there whatever the level distance.
 	 */
 	private static final int LOADED_MARGIN = 48;
+	/**
+	 * Debug: with {@code -Dolivine.debug.anyCount=true} a section is split as soon as each quarter with land has a
+	 * mesh below, whatever number of chunks it holds, as before phase 3, session 3. For pictures of the difference.
+	 */
+	private static final boolean SPLIT_ANY_COUNT = Boolean.getBoolean("olivine.debug.anyCount");
 	/** Debug: with {@code -Dolivine.debug.levelTint=true} each level above 0 is tinted with a colour of its own. */
 	private static final boolean LEVEL_TINT = Boolean.getBoolean("olivine.debug.levelTint");
 	/** Debug: with {@code -Dolivine.debug.noSeams=true} no seam wall is drawn, to see what the seam walls close. */
@@ -967,7 +976,9 @@ public final class LodRenderer implements MainPass.Drawer {
 			node.minHeight = update.minHeight;
 			node.maxHeight = update.maxHeight;
 			node.seamMinHeight = update.seamMinHeight;
-			node.quarters = update.quarters;
+			node.quarters = LodStore.quarters(update.quarterChunks);
+			node.chunks = update.chunks;
+			node.quarterChunks = update.quarterChunks;
 			if (node.range != null) {
 				this.count(node, 1);
 				int low = Math.min(update.minHeight, update.seamMinHeight);
@@ -1300,10 +1311,13 @@ public final class LodRenderer implements MainPass.Drawer {
 	 * farther away is drawn itself.
 	 *
 	 * <p>A section is split only when every quarter of it that has land has
-	 * its mesh at the level below. Until then it stays, coarser than asked
+	 * its mesh at the level below, made of at least as many chunks as the
+	 * section counted in that quarter. Until then it stays, coarser than asked
 	 * for, so nothing is missing while a worker is still at it, or while a
-	 * mesh under it is dropped at the cap. A section that has no mesh of its
-	 * own is split, and shows what there is under it.
+	 * mesh under it is dropped at the cap, or where the level below holds
+	 * only part of the land, as after the disk cap deleted its file and the
+	 * game loaded a few of its chunks again. A section that has no mesh of
+	 * its own is split, and shows what there is under it.
 	 *
 	 * <p>The answer depends on where the camera is and not on where it
 	 * looks, so it is the same for a section out of view. A section whose
@@ -1391,10 +1405,14 @@ public final class LodRenderer implements MainPass.Drawer {
 	}
 
 	/**
-	 * 0 when every quarter of the section that has land has its mesh at the level below; 2 when one of them was
-	 * dropped or refused at the cap; 1 when one is late; 3 when the only ones missing will never come: the files
-	 * do not hold them and nothing was captured there, as when the disk cap deleted their file. The section is
-	 * drawn whole in each case other than 0.
+	 * 0 when every quarter of the section that has land has its mesh at the level below, with as many chunks as
+	 * the section counted there; 2 when one of them was dropped or refused at the cap; 1 when one is late; 3 when
+	 * the only ones missing will never come: the files do not hold them and nothing was captured there, as when
+	 * the disk cap deleted their file, or the mesh below has fewer chunks than the section, as when the game
+	 * loaded a few chunks of such a file's land again. The section is drawn whole in each case other than 0.
+	 *
+	 * <p>A mesh below with fewer chunks is not waited for: while land is captured the finer level is meshed
+	 * first, and one that lags is meshed again as soon as its chunks come.
 	 *
 	 * @param allKnown whether the files' list has all been taken, so that a section not known is not in the files
 	 */
@@ -1402,7 +1420,14 @@ public final class LodRenderer implements MainPass.Drawer {
 		int missing = 0;
 		for (int quarter = 0; quarter < 4; quarter++) {
 			Node child = node.children[quarter];
-			if ((node.quarters >> quarter & 1) != 0 && (child == null || !hasMesh(child))) {
+			if ((node.quarters >> quarter & 1) == 0) {
+				continue;
+			}
+			if (child != null && hasMesh(child)) {
+				if (!SPLIT_ANY_COUNT && child.chunks < LodStore.quarterCount(node.quarterChunks, quarter)) {
+					missing = missing == 0 ? 3 : missing;
+				}
+			} else {
 				if (child != null && child.wanted && !child.fresh) {
 					return 2;
 				}

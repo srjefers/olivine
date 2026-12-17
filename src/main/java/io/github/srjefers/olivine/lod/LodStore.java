@@ -280,21 +280,38 @@ public final class LodStore {
 	}
 
 	/**
-	 * Which quarters of a section have a chunk, read from a grid that
-	 * {@link #sectionChunks} filled. A quarter is the place of one section of
-	 * the level below. Bit 0 is the quarter at the lowest x and z, bit 1 the
-	 * one east of it, bits 2 and 3 the two south of those.
+	 * How many chunks each quarter of a section has, read from a grid that
+	 * {@link #sectionChunks} filled, 16 bits each. A quarter is the place of one
+	 * section of the level below. Bits 0 to 15 count the quarter at the lowest
+	 * x and z, bits 16 to 31 the one east of it, bits 32 to 63 the two south of
+	 * those.
 	 */
-	public static int quarters(int level, ChunkColumns[] grid) {
+	public static long quarterChunks(int level, ChunkColumns[] grid) {
 		int chunksAlong = sectionChunks(level);
 		int side = chunksAlong + 2;
 		int half = chunksAlong / 2;
-		int quarters = 0;
+		long counts = 0L;
 		for (int z = 0; z < chunksAlong; z++) {
 			for (int x = 0; x < chunksAlong; x++) {
 				if (grid[(z + 1) * side + (x + 1)] != null) {
-					quarters |= 1 << ((z >= half ? 2 : 0) | (x >= half ? 1 : 0));
+					counts += 1L << 16 * ((z >= half ? 2 : 0) | (x >= half ? 1 : 0));
 				}
+			}
+		}
+		return counts;
+	}
+
+	/** One quarter's count from {@link #quarterChunks}. */
+	public static int quarterCount(long quarterChunks, int quarter) {
+		return (int) (quarterChunks >>> 16 * quarter & 0xFFFFL);
+	}
+
+	/** Which quarters have a chunk, bit 0 for the first, from {@link #quarterChunks}. */
+	public static int quarters(long quarterChunks) {
+		int quarters = 0;
+		for (int quarter = 0; quarter < 4; quarter++) {
+			if (quarterCount(quarterChunks, quarter) != 0) {
+				quarters |= 1 << quarter;
 			}
 		}
 		return quarters;

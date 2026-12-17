@@ -737,18 +737,23 @@ public final class Lod {
 		if (own < 0) {
 			return;
 		}
-		if (own == 0) {
-			// No land here, in memory or in the files: the renderer is told, so that it does not ask again.
-			goneAnswers.incrementAndGet();
-			renderer.publish(new LodRenderer.MeshUpdate(sectionKey, builtFor, stamp, null, null, 0, 0, 0, 0, 0, false, true));
-			return;
-		}
 		long start = System.nanoTime();
 		long cpuStart = THREADS.getCurrentThreadCpuTime();
-		bench.quads.clear();
-		bench.mesher.mesh(bench.grid, level, BlockTable.get().color, bench.quads);
-		int quarters = level == 0 ? 0 : LodStore.quarters(level, bench.grid);
-		Arrays.fill(bench.grid, 0, LodStore.gridSide(level) * LodStore.gridSide(level), null);
+		long quarterChunks;
+		try {
+			if (own == 0) {
+				// No land here, in memory or in the files: the renderer is told, so that it does not ask again.
+				goneAnswers.incrementAndGet();
+				renderer.publish(new LodRenderer.MeshUpdate(sectionKey, builtFor, stamp, null, null, 0, 0, 0, 0, 0L, 0, false, true));
+				return;
+			}
+			bench.quads.clear();
+			bench.mesher.mesh(bench.grid, level, BlockTable.get().color, bench.quads);
+			quarterChunks = level == 0 ? 0L : LodStore.quarterChunks(level, bench.grid);
+		} finally {
+			// The grid holds the ring of chunks around the section too, even when the section has none: none of them is kept past the mesh.
+			Arrays.fill(bench.grid, 0, LodStore.gridSide(level) * LodStore.gridSide(level), null);
+		}
 		bench.count();
 		long meshedAt = System.nanoTime();
 		QuadArena.Range range = null;
@@ -757,7 +762,7 @@ public final class Lod {
 			if (range == null) {
 				// No room. The section keeps the mesh it had, if any, and the renderer asks for it again when there is room.
 				renderer.publish(new LodRenderer.MeshUpdate(
-					sectionKey, builtFor, stamp, null, null, 0, 0, 0, quarters, bench.quads.count(), true, false));
+					sectionKey, builtFor, stamp, null, null, 0, 0, 0, own, quarterChunks, bench.quads.count(), true, false));
 				return;
 			}
 		}
@@ -782,7 +787,7 @@ public final class Lod {
 		meshedByLevel.incrementAndGet(level);
 		renderer.publish(new LodRenderer.MeshUpdate(
 			sectionKey, builtFor, stamp, range, bench.quads.runEnds(), bench.quads.minHeight(), bench.quads.maxHeight(),
-			bench.quads.seamMinHeight(), quarters, bench.quads.count(), false, false));
+			bench.quads.seamMinHeight(), own, quarterChunks, bench.quads.count(), false, false));
 	}
 
 	/** Asks again for the sections that could not be meshed earlier. Any thread. */
