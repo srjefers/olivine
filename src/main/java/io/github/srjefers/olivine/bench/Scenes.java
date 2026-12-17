@@ -29,6 +29,7 @@ final class Scenes {
 			case "still" -> still();
 			case "restart" -> restart();
 			case "horizon" -> horizon();
+			case "look" -> look();
 			default -> List.of();
 		};
 	}
@@ -159,12 +160,6 @@ final class Scenes {
 	}
 
 	/**
-	 * A picture at the route's start, two minutes standing there, and the
-	 * same picture again. With a small VRAM cap the counts written while the
-	 * camera stands show whether meshes are dropped and asked for again
-	 * without end. Played after the lap, so the whole route is held.
-	 */
-	/**
 	 * For a store that holds a whole horizon, as bench/FillHorizon.java makes one: the view where the route starts,
 	 * joined without the lap; the same place looking west, where land lies out to the end of the LOD, through the
 	 * spyglass and without it; then a minute standing there.
@@ -182,6 +177,12 @@ final class Scenes {
 			new BenchDriver.Stop("after", west, true));
 	}
 
+	/**
+	 * A picture at the route's start, two minutes standing there, and the
+	 * same picture again. With a small VRAM cap the counts written while the
+	 * camera stands show whether meshes are dropped and asked for again
+	 * without end. Played after the lap, so the whole route is held.
+	 */
 	private static List<BenchDriver.Stop> still() {
 		// Where the route starts, or with -Dolivine.bench.stillTick=n where the lap's camera is at tick n of it.
 		Route.Pose pose = Route.at(Integer.getInteger("olivine.bench.stillTick", 0));
@@ -189,6 +190,23 @@ final class Scenes {
 			new BenchDriver.Stop("view", pose, true),
 			BenchDriver.Stop.standing("still", pose, 120),
 			new BenchDriver.Stop("after", pose, true));
+	}
+
+	/**
+	 * One picture from where {@code -Dolivine.bench.pose=x,y,z,yaw,pitch} says, joined without the lap; with
+	 * {@code -Dolivine.bench.poseLeave=true} the world is left and entered again first, and pictured again.
+	 */
+	private static List<BenchDriver.Stop> look() {
+		String[] p = System.getProperty("olivine.bench.pose", "640,160,0,90,10").split(",");
+		Route.Pose pose = new Route.Pose(Double.parseDouble(p[0]), Double.parseDouble(p[1]), Double.parseDouble(p[2]),
+			Float.parseFloat(p[3]), Float.parseFloat(p[4]));
+		List<BenchDriver.Stop> stops = new ArrayList<>();
+		stops.add(new BenchDriver.Stop("view", pose, true));
+		if (Boolean.getBoolean("olivine.bench.poseLeave")) {
+			stops.add(BenchDriver.Stop.leaving("leave", pose));
+			stops.add(new BenchDriver.Stop("again", pose, true));
+		}
+		return stops;
 	}
 
 	/** The strip ends this far east. The land ends at about x 4,740, and the sea beyond it is walked for a little. */
