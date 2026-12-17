@@ -144,6 +144,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	public static volatile Supplier<Map<String, String>> rendererInfo = Map::of;
 	/** Set by the renderer: fills in the LOD's figures for a recorded frame, in the order of FrameLog.LOD_COLUMNS. */
 	public static volatile Consumer<long[]> lodCapCounts = values -> java.util.Arrays.fill(values, -1L);
+	/** Fills the RAM cap's columns of a frame, from index 7: see Lod.ramCounts. */
+	public static volatile Consumer<long[]> lodRamCounts = values -> java.util.Arrays.fill(values, 7, 14, -1L);
 	private final long[] lodValues = new long[FrameLog.LOD_COLUMNS.length];
 	/** True while the world that a stop left is being opened again. */
 	private boolean reentering;
@@ -261,6 +263,11 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 				drawableWait,
 				capture);
 			lodCapCounts.accept(this.lodValues);
+			lodRamCounts.accept(this.lodValues);
+			Runtime runtime = Runtime.getRuntime();
+			long committed = runtime.totalMemory();
+			this.lodValues[14] = committed - runtime.freeMemory();
+			this.lodValues[15] = committed;
 			this.log.setLod(this.lodValues);
 			this.log.setDisk(lodDiskBytes.getAsLong());
 			frameIndexSink.accept(this.log.count());

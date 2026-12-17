@@ -28,6 +28,7 @@ final class Scenes {
 			case "leave" -> leave();
 			case "still" -> still();
 			case "restart" -> restart();
+			case "horizon" -> horizon();
 			default -> List.of();
 		};
 	}
@@ -163,6 +164,24 @@ final class Scenes {
 	 * camera stands show whether meshes are dropped and asked for again
 	 * without end. Played after the lap, so the whole route is held.
 	 */
+	/**
+	 * For a store that holds a whole horizon, as bench/FillHorizon.java makes one: the view where the route starts,
+	 * joined without the lap; the same place looking west, where land lies out to the end of the LOD, through the
+	 * spyglass and without it; then a minute standing there.
+	 */
+	private static List<BenchDriver.Stop> horizon() {
+		Route.Pose west = new Route.Pose(640.0, 160.0, 0.0, 90.0F, 2.0F);
+		return List.of(
+			new BenchDriver.Stop("view", Route.at(0), true),
+			new BenchDriver.Stop("west", west, true),
+			new BenchDriver.Stop("hands", west, false,
+				"gamemode creative @a", "item replace entity @a weapon.mainhand with minecraft:spyglass"),
+			new BenchDriver.Stop("zoom-west", west, true, true),
+			new BenchDriver.Stop("west-again", west, true),
+			BenchDriver.Stop.standing("still", west, 60),
+			new BenchDriver.Stop("after", west, true));
+	}
+
 	private static List<BenchDriver.Stop> still() {
 		// Where the route starts, or with -Dolivine.bench.stillTick=n where the lap's camera is at tick n of it.
 		Route.Pose pose = Route.at(Integer.getInteger("olivine.bench.stillTick", 0));

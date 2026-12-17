@@ -6,7 +6,8 @@
 #   bench/bench.sh extend [-P...]          generate around viewpoints added later
 #   bench/bench.sh shots <variant> [-P...] screenshots at the fixed viewpoints
 #   bench/bench.sh scene <name> <variant>  screenshots of a scene: platforms, end, levels, zoom,
-#                                          far, nether, strip, stripzoom, leave, still or restart
+#                                          far, nether, strip, stripzoom, leave, still, restart
+#                                          or horizon (with -Polivine.lodDir at a whole horizon)
 #   bench/bench.sh run <variant> [-P...]   one measured flight, one CSV
 #
 # A variant is baseline (nothing of Olivine's runs), lod (the LOD is on), or one
