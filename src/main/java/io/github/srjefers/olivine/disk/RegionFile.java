@@ -87,6 +87,8 @@ public final class RegionFile implements Closeable {
 	private String unreadable;
 	/** A file of a newer version: left as it is. */
 	private boolean newer;
+	/** Entries that pointed outside the file when it was opened, as in a file cut short; their sections are lost. */
+	private int lost;
 	public long compactions;
 
 	private RegionFile(Path path, int level, int regionX, int regionZ, int lowestY) {
@@ -124,13 +126,20 @@ public final class RegionFile implements Closeable {
 		} catch (AccessDeniedException e) {
 			file.channel = FileChannel.open(path, StandardOpenOption.READ);
 		}
-		file.readHeader();
+		try {
+			file.readHeader();
+		} catch (IOException | RuntimeException e) {
+			file.channel.close();
+			throw e;
+		}
 		return file;
 	}
 
 	private void readHeader() throws IOException {
 		this.size = this.channel.size();
 		if (this.size == 0L) {
+			// Left so by a crash before its header was written, or emptied by something else.
+			this.unreadable = "it is empty";
 			return;
 		}
 		if (this.size < HEADER) {
@@ -171,10 +180,26 @@ public final class RegionFile implements Closeable {
 			this.stored[i] = header.getInt();
 			this.raw[i] = header.getInt();
 			this.crc[i] = header.getInt();
-			if (this.offset[i] != 0) {
-				this.used += Integer.toUnsignedLong(this.stored[i]);
+			long at = Integer.toUnsignedLong(this.offset[i]);
+			long length = Integer.toUnsignedLong(this.stored[i]);
+			if (at != 0L && (at < HEADER || length == 0L || at + length > this.size)) {
+				// Its block is not in the file: the section is lost, and the copy that drops unused bytes must not look for it.
+				this.offset[i] = 0;
+				this.lost++;
+			} else if (at != 0L) {
+				this.used += length;
 			}
 		}
+	}
+
+	/** True for a file of a newer format version, which is left as it is. */
+	public boolean newer() {
+		return this.newer;
+	}
+
+	/** Entries that pointed outside the file when it was opened. */
+	public int lost() {
+		return this.lost;
 	}
 
 	/** Why the file's land cannot be read, or null when it can. */

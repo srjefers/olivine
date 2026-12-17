@@ -112,6 +112,7 @@ public final class DiskIo {
 		long flushes;
 		long chunksWritten;
 		long damaged;
+		long skipped;
 
 		World(String saveName, Path saveFolder, Path root, Path folder, long seed, int lowestY, long generation, int startX, int startZ) {
 			this.saveName = saveName;
@@ -401,10 +402,24 @@ public final class DiskIo {
 				if (f[0] != level) {
 					continue;
 				}
-				RegionFile file = this.region(world, level, f[1], f[2]);
+				RegionFile file;
+				try {
+					file = this.region(world, level, f[1], f[2]);
+				} catch (IOException e) {
+					world.damaged++;
+					if (world.reported.add(RegionFile.name(level, f[1], f[2]))) {
+						Olivine.LOG.warn("Olivine: {} in {} cannot be opened: {}; its land is not read, the rest is",
+							RegionFile.name(level, f[1], f[2]), world.folder, describe(e));
+					}
+					continue;
+				}
 				if (file.unreadable() != null) {
 					this.report(world, file, file.unreadable());
 					continue;
+				}
+				if (file.lost() > 0) {
+					world.damaged += file.lost();
+					this.report(world, file, file.lost() + " sections point outside the file, which is cut short");
 				}
 				for (int i = 0; i < RegionFile.SECTIONS; i++) {
 					if (file.has(i)) {
@@ -434,6 +449,7 @@ public final class DiskIo {
 
 	private void readSection(World world, int level, int sx, int sz) throws IOException {
 		RegionFile file = this.region(world, level, Math.floorDiv(sx, RegionFile.ALONG), Math.floorDiv(sz, RegionFile.ALONG));
+		// Opened already by the listing, so this does not fail here.
 		long start = System.nanoTime();
 		SectionCodec.Section section;
 		try {
@@ -443,7 +459,7 @@ public final class DiskIo {
 			}
 			world.bytesRead += raw.length;
 			section = SectionCodec.decode(raw, level, sx, sz);
-		} catch (SectionCodec.BadData e) {
+		} catch (SectionCodec.BadData | IOException e) {
 			world.damaged++;
 			this.report(world, file, "section " + sx + "," + sz + ": " + e.getMessage());
 			return;
@@ -553,6 +569,12 @@ public final class DiskIo {
 
 	private void writeSection(World world, int level, int sx, int sz, List<ChunkColumns> chunks) throws IOException, SectionCodec.BadData {
 		RegionFile file = this.region(world, level, Math.floorDiv(sx, RegionFile.ALONG), Math.floorDiv(sz, RegionFile.ALONG));
+		if (file.newer()) {
+			// Written by a newer Olivine: its land is not written over, and the rest of the world's is still written.
+			this.report(world, file, file.unreadable());
+			world.skipped++;
+			return;
+		}
 		int index = RegionFile.index(sx, sz);
 		int along = SectionCodec.along(level);
 		int count = along * along;
@@ -681,7 +703,8 @@ public final class DiskIo {
 			+ "us each) load=" + world.loadNs() / 1_000_000L + "ms damaged=" + world.damaged
 			+ " | written chunks=" + world.chunksWritten + " sections=" + world.sectionsWritten + " raw=" + world.bytesWritten
 			+ "B in " + world.flushes + " writes, " + world.writeNs / 1_000_000L + "ms (" + world.writeNs / Math.max(1L, world.sectionsWritten) / 1000L
-			+ "us a section, longest write " + world.maxFlushNs / 1_000_000L + "ms) writing=" + world.writing + " dropped=" + world.dropped;
+			+ "us a section, longest write " + world.maxFlushNs / 1_000_000L + "ms) writing=" + world.writing + " dropped=" + world.dropped
+			+ " skipped=" + world.skipped;
 	}
 
 	private static String describe(Throwable e) {
