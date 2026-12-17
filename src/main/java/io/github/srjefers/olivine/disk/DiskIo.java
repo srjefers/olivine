@@ -92,7 +92,8 @@ public final class DiskIo {
 	private static final int OPEN_FILES = 64;
 	/** How long closing a world waits for the builds of its last chunks. */
 	private static final long BUILDS_WAIT_NS = 5_000_000_000L;
-	private static final Pattern FILE = Pattern.compile("l([0-4])\\.(-?\\d+)\\.(-?\\d+)\\.olr");
+	/** A region file's name. Nine digits at most, so that a stray name is not taken and the number always fits an int. */
+	private static final Pattern FILE = Pattern.compile("l([0-4])\\.(-?\\d{1,9})\\.(-?\\d{1,9})\\.olr");
 	private static final String IDENTITY = "world.txt";
 	/** The form of world.txt as written; anything else is a damaged file. */
 	private static final Pattern IDENTITY_FORM = Pattern.compile("seed=-?\\d{1,19}\nsave-folder-created-seconds=-?\\d{1,19}\n");
@@ -475,9 +476,26 @@ public final class DiskIo {
 				String base = name.endsWith(".tmp") ? name.substring(0, name.length() - 4) : name;
 				if (attributes.isRegularFile() && FILE.matcher(base).matches()) {
 					ThreadRules.offRenderThread("deleting a region file");
-					Files.delete(file);
-					deleted[0]++;
+					try {
+						Files.deleteIfExists(file);
+						deleted[0]++;
+					} catch (IOException e) {
+						// It costs only itself. It stays, and its land would be read as this world's: that needs a file in
+						// Olivine's own folder that Olivine wrote and cannot delete, which this does not guard against.
+						Olivine.LOG.warn("Olivine could not delete {}: {}", file, describe(e));
+					}
 				}
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFileFailed(Path file, IOException e) {
+				Olivine.LOG.warn("Olivine could not look at {}: {}", file, describe(e));
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult postVisitDirectory(Path dir, IOException e) {
 				return FileVisitResult.CONTINUE;
 			}
 		});
@@ -507,8 +525,15 @@ public final class DiskIo {
 				}
 				Matcher m = FILE.matcher(name);
 				if (m.matches()) {
+					long size;
+					try {
+						size = Files.size(file);
+					} catch (IOException e) {
+						// Gone since it was listed: there is nothing of it to read.
+						continue;
+					}
 					found.add(new int[] {Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3))});
-					bytes += Files.size(file);
+					bytes += size;
 				}
 			}
 		}
@@ -738,6 +763,17 @@ public final class DiskIo {
 				}
 				return FileVisitResult.CONTINUE;
 			}
+
+			// A folder that cannot be read, or a file gone during the walk, costs only itself.
+			@Override
+			public FileVisitResult visitFileFailed(Path file, IOException e) {
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult postVisitDirectory(Path dir, IOException e) {
+				return FileVisitResult.CONTINUE;
+			}
 		});
 		world.otherDimensionsBytes = total[0] - here[0];
 		if (atOpen) {
@@ -767,11 +803,20 @@ public final class DiskIo {
 			if (open) {
 				RegionFile file = world.files.remove(name);
 				if (file != null) {
-					file.close();
+					try {
+						file.close();
+					} catch (IOException x) {
+						Olivine.LOG.warn("Olivine could not close {}: {}", file.path, describe(x));
+					}
 				}
 			}
 			ThreadRules.offRenderThread("deleting a region file at the disk cap");
-			Files.deleteIfExists(e.path);
+			try {
+				Files.deleteIfExists(e.path);
+			} catch (IOException x) {
+				Olivine.LOG.warn("Olivine could not delete {} at the disk cap: {}", e.path, describe(x));
+				continue;
+			}
 			total[0] -= e.size;
 			deleted++;
 			byLevel[e.level]++;
@@ -1030,8 +1075,14 @@ public final class DiskIo {
 			world.files.put(name, file);
 			if (world.files.size() > OPEN_FILES) {
 				Iterator<RegionFile> oldest = world.files.values().iterator();
-				oldest.next().close();
+				RegionFile closing = oldest.next();
 				oldest.remove();
+				try {
+					closing.close();
+				} catch (IOException e) {
+					// The file being closed is to blame, not the one being opened.
+					Olivine.LOG.warn("Olivine could not close {}: {}", closing.path, describe(e));
+				}
 			}
 		}
 		return file;
