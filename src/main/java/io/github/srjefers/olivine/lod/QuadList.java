@@ -96,6 +96,11 @@ public final class QuadList {
 		}
 	}
 
+	/** Heap bytes this list keeps, which grow with the largest mesh it has held. */
+	public long capacityBytes() {
+		return 16L + 4L * this.words.length;
+	}
+
 	public int count() {
 		return this.count;
 	}

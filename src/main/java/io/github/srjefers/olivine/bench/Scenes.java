@@ -27,6 +27,12 @@ final class Scenes {
 			case "stripzoom" -> stripZoom();
 			case "leave" -> leave();
 			case "still" -> still();
+			case "restart" -> restart();
+			case "join" -> join();
+			case "horizon" -> horizon();
+			case "look" -> look();
+			case "change" -> change();
+			case "hops" -> hops();
 			default -> List.of();
 		};
 	}
@@ -148,6 +154,42 @@ final class Scenes {
 	}
 
 	/**
+	 * One picture where the route starts. Played once after the lap with an
+	 * empty store, and again in a new game without the lap and with the files
+	 * the first play left, it shows the land kept on disk across a restart.
+	 */
+	private static List<BenchDriver.Stop> restart() {
+		return List.of(new BenchDriver.Stop("view", Route.at(0), true));
+	}
+
+	/**
+	 * Joining and nothing else: without the lap, the camera stands where the route starts for 32 s once the chunks
+	 * there have settled, and the play ends. The log's lines on the first 30 s in the world give each late frame of
+	 * that time, and played with the LOD and without it, they say what joining costs.
+	 */
+	private static List<BenchDriver.Stop> join() {
+		return List.of(BenchDriver.Stop.standing("stand", Route.at(0), 32));
+	}
+
+	/**
+	 * For a store that holds a whole horizon, as bench/FillHorizon.java makes one: the view where the route starts,
+	 * joined without the lap; the same place looking west, where land lies out to the end of the LOD, through the
+	 * spyglass and without it; then a minute standing there.
+	 */
+	private static List<BenchDriver.Stop> horizon() {
+		Route.Pose west = new Route.Pose(640.0, 160.0, 0.0, 90.0F, 2.0F);
+		return List.of(
+			new BenchDriver.Stop("view", Route.at(0), true),
+			new BenchDriver.Stop("west", west, true),
+			new BenchDriver.Stop("hands", west, false,
+				"gamemode creative @a", "item replace entity @a weapon.mainhand with minecraft:spyglass"),
+			new BenchDriver.Stop("zoom-west", west, true, true),
+			new BenchDriver.Stop("west-again", west, true),
+			BenchDriver.Stop.standing("still", west, 60),
+			new BenchDriver.Stop("after", west, true));
+	}
+
+	/**
 	 * A picture at the route's start, two minutes standing there, and the
 	 * same picture again. With a small VRAM cap the counts written while the
 	 * camera stands show whether meshes are dropped and asked for again
@@ -160,6 +202,63 @@ final class Scenes {
 			new BenchDriver.Stop("view", pose, true),
 			BenchDriver.Stop.standing("still", pose, 120),
 			new BenchDriver.Stop("after", pose, true));
+	}
+
+	/**
+	 * One picture from where {@code -Dolivine.bench.pose=x,y,z,yaw,pitch} says, joined without the lap; with
+	 * {@code -Dolivine.bench.poseLeave=true} the world is left and entered again first, and pictured again.
+	 */
+	private static List<BenchDriver.Stop> look() {
+		String[] p = System.getProperty("olivine.bench.pose", "640,160,0,90,10").split(",");
+		Route.Pose pose = new Route.Pose(Double.parseDouble(p[0]), Double.parseDouble(p[1]), Double.parseDouble(p[2]),
+			Float.parseFloat(p[3]), Float.parseFloat(p[4]));
+		List<BenchDriver.Stop> stops = new ArrayList<>();
+		stops.add(new BenchDriver.Stop("view", pose, true));
+		if (Boolean.getBoolean("olivine.bench.poseLeave")) {
+			stops.add(BenchDriver.Stop.leaving("leave", pose));
+			stops.add(new BenchDriver.Stop("again", pose, true));
+		}
+		return stops;
+	}
+
+	/**
+	 * Each change of world a player makes, from where the route starts: to the End and back, to the Nether and
+	 * back, and out to the title and in again, with a picture after each once everything is drawn. The log counts
+	 * the frames of each change, from its stop until the next or for 30 s.
+	 */
+	private static List<BenchDriver.Stop> change() {
+		Route.Pose start = Route.at(0);
+		Route.Pose nether = new Route.Pose(80.5, 100.0, 0.5, 0.0F, 10.0F);
+		return List.of(
+			new BenchDriver.Stop("before", start, true),
+			new BenchDriver.Stop("to-the-end", start, false, "execute in minecraft:the_end run tp @a 640.5 160 0.5"),
+			new BenchDriver.Stop("end", new Route.Pose(640.5, 160.0, 0.5, 90.0F, 10.0F), true),
+			new BenchDriver.Stop("from-the-end", new Route.Pose(640.5, 160.0, 0.5, 90.0F, 10.0F), false,
+				"execute in minecraft:overworld run tp @a 640.5 160 0.5"),
+			new BenchDriver.Stop("back-from-the-end", start, true),
+			new BenchDriver.Stop("to-the-nether", start, false, "execute in minecraft:the_nether run tp @a 80.5 100 0.5"),
+			new BenchDriver.Stop("nether", nether, true),
+			new BenchDriver.Stop("from-the-nether", nether, false, "execute in minecraft:overworld run tp @a 640.5 160 0.5"),
+			new BenchDriver.Stop("back-from-the-nether", start, true),
+			BenchDriver.Stop.leaving("leave", start),
+			new BenchDriver.Stop("after", start, true));
+	}
+
+	/**
+	 * Changes of world in the middle of the LOD's work: right after joining, while a whole horizon is read, to
+	 * the End and back; then three changes run in one tick; then the same world left and entered again at once.
+	 * The last picture is taken once everything is drawn again, and the log has the counts.
+	 */
+	private static List<BenchDriver.Stop> hops() {
+		Route.Pose start = Route.at(0);
+		return List.of(
+			new BenchDriver.Stop("hop-1", start, false, false, false, true, false, 0,
+				"execute in minecraft:the_end run tp @a 640.5 160 0.5", "execute in minecraft:overworld run tp @a 640.5 160 0.5"),
+			new BenchDriver.Stop("hop-2", start, false, false, false, true, false, 0,
+				"execute in minecraft:the_end run tp @a 640.5 160 0.5", "execute in minecraft:overworld run tp @a 640.5 160 0.5",
+				"execute in minecraft:the_end run tp @a 640.5 160 0.5", "execute in minecraft:overworld run tp @a 640.5 160 0.5"),
+			BenchDriver.Stop.leaving("leave", start),
+			new BenchDriver.Stop("after", start, true));
 	}
 
 	/** The strip ends this far east. The land ends at about x 4,740, and the sea beyond it is walked for a little. */

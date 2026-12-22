@@ -14,7 +14,9 @@ import java.util.Map;
  * run is over, so recording does not disturb the frames it measures.
  */
 final class FrameLog {
-	static final String[] LOD_COLUMNS = {"lod_bytes", "lod_mesh_bytes", "lod_dropped", "lod_asked", "lod_refused", "load_gpu_ns", "load_overlaps"};
+	static final String[] LOD_COLUMNS = {"lod_bytes", "lod_mesh_bytes", "lod_dropped", "lod_asked", "lod_refused", "load_gpu_ns", "load_overlaps",
+		"ram_bytes", "ram_store_bytes", "ram_waiting_bytes", "reads", "evictions", "meshes", "no_land", "heap_used", "heap_committed",
+		"gc_count", "gc_ms"};
 
 	private final int capacity;
 	private final long[] timeNs;
@@ -22,6 +24,7 @@ final class FrameLog {
 	private final long[] lodCpuNs;
 	private final long[] footprintBytes;
 	private final long[] metalBytes;
+	private final long[] diskBytes;
 	private final long[] acquireNs;
 	private final long[] submitNs;
 	private final long[] presentNs;
@@ -30,7 +33,11 @@ final class FrameLog {
 	private final long[] renderCpuNs;
 	private final long[] drawableWaitNs;
 	private final long[] captureNs;
-	/** The LOD's own Metal bytes, its meshes' bytes, and its meshes dropped, asked for again and refused so far. */
+	/**
+	 * The LOD's own Metal bytes, its meshes' bytes, and its meshes dropped, asked for again and refused so far; then the
+	 * RAM cap's figures and the Java heap's. The last two are the frame's own: the collections that ended in it and the
+	 * time the collectors give for them, in ms.
+	 */
 	private final long[][] lod = new long[LOD_COLUMNS.length][];
 	private final int[] tick;
 	private final byte[] focused;
@@ -44,6 +51,7 @@ final class FrameLog {
 		this.lodCpuNs = new long[capacity];
 		this.footprintBytes = new long[capacity];
 		this.metalBytes = new long[capacity];
+		this.diskBytes = new long[capacity];
 		this.acquireNs = new long[capacity];
 		this.submitNs = new long[capacity];
 		this.presentNs = new long[capacity];
@@ -87,6 +95,14 @@ final class FrameLog {
 		return this.count;
 	}
 
+	/** The bytes of the LOD's files for the frame added last, as the I/O thread last counted them. */
+	void setDisk(long bytes) {
+		if (this.count == 0 || this.overflow) {
+			return;
+		}
+		this.diskBytes[this.count - 1] = bytes;
+	}
+
 	/** The LOD's figures for the frame added last, in the order of LOD_COLUMNS. */
 	void setLod(long[] values) {
 		if (this.count == 0 || this.overflow) {
@@ -104,7 +120,7 @@ final class FrameLog {
 	 * added up, and {@code queueBusyNs} is the time during which at least one
 	 * of them was running.
 	 */
-	void write(Path file, Map<String, String> header, long[] lodGpuNs, long[] queueGpuNs, long[] queueBusyNs, long diskBytes)
+	void write(Path file, Map<String, String> header, long[] lodGpuNs, long[] queueGpuNs, long[] queueBusyNs)
 		throws IOException {
 		Files.createDirectories(file.getParent());
 		try (BufferedWriter w = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
@@ -128,7 +144,7 @@ final class FrameLog {
 					.append(lodGpuNs != null && i < lodGpuNs.length ? lodGpuNs[i] : -1L).append(',')
 					.append(this.footprintBytes[i]).append(',')
 					.append(this.metalBytes[i]).append(',')
-					.append(diskBytes).append(',')
+					.append(this.diskBytes[i]).append(',')
 					.append(this.focused[i]).append(',')
 					.append(this.acquireNs[i]).append(',')
 					.append(this.submitNs[i]).append(',')

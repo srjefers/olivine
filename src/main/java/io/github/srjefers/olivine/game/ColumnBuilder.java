@@ -78,6 +78,16 @@ public final class ColumnBuilder {
 		this.skyKnown = snapshot.lit && snapshot.sky != null;
 		this.lightBelow = snapshot.lightSectionsBelow;
 
+		try {
+			return this.buildLit(snapshot, table, sections);
+		} finally {
+			// The light layers belong to the snapshot; a worker keeps no chunk's data past its build.
+			this.sky = null;
+			this.block = null;
+		}
+	}
+
+	private ChunkColumns buildLit(ChunkSnapshot snapshot, BlockTable table, int sections) {
 		this.decode(snapshot, table);
 		if (this.skyKnown) {
 			this.fillCaves(sections);

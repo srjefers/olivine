@@ -7,6 +7,8 @@ import io.github.srjefers.olivine.game.FrameHooks;
 import io.github.srjefers.olivine.game.Hooks;
 import io.github.srjefers.olivine.game.LateScreenshots;
 import java.io.File;
+import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -113,6 +115,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	/** Set by the renderer: bytes the Metal device has allocated, or -1. */
 	public static volatile LongSupplier metalBytes = () -> -1L;
+	/** Bytes of the LOD's files of the world being played. */
+	public static volatile LongSupplier lodDiskBytes = () -> 0L;
 	/** Set by the renderer: GPU time of the LOD pass per recorded frame, or null. */
 	public static volatile Supplier<long[]> lodGpuNsByFrame = () -> null;
 	/**
@@ -142,6 +146,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	public static volatile Supplier<Map<String, String>> rendererInfo = Map::of;
 	/** Set by the renderer: fills in the LOD's figures for a recorded frame, in the order of FrameLog.LOD_COLUMNS. */
 	public static volatile Consumer<long[]> lodCapCounts = values -> java.util.Arrays.fill(values, -1L);
+	/** Fills the RAM cap's columns of a frame, from index 7: see Lod.ramCounts. */
+	public static volatile Consumer<long[]> lodRamCounts = values -> java.util.Arrays.fill(values, 7, 14, -1L);
 	private final long[] lodValues = new long[FrameLog.LOD_COLUMNS.length];
 	/** True while the world that a stop left is being opened again. */
 	private boolean reentering;
@@ -181,8 +187,70 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 	/** At least this many frames lie between two pictures of the lap, so that they spread over it. */
 	private static final int LAP_SHOT_GAP = 30;
 	private long lastFrameNs;
+	/** The frames of the first 30 seconds in a world, to compare joining with the LOD's files and without them. */
+	private static final long JOIN_WATCH_NS = 30_000_000_000L;
+	private long joinWatchStartNs = -1L;
+	private int joinFrames;
+	private int joinLate;
+	private long joinLongestNs;
+	private long joinLongestAtNs;
+	private long joinLodCpuMaxNs;
+	/** The frames from a stop that changes the world, by a command or by leaving, until the next such stop or for 30 s. */
+	private long changeStartNs = -1L;
+	private String changeName = "";
+	private int changeFrames;
+	private int changeLate;
+	private long changeLongestNs;
+	private long changeLongestAtNs;
+	private long changeLodCpuMaxNs;
+	/** Of the longest frame of the change: the render thread's CPU time, the LOD's part of it, the wait for the drawable. */
+	private long changeLongestCpuNs;
+	private long changeLongestLodNs;
+	private long changeLongestDrawableNs;
+	/**
+	 * The JVM's collectors, read at the end of every frame: the collections that ended since the frame before, and the
+	 * time the collectors give for them, in ms. G1's three beans count its pauses, the concurrent cycle's included.
+	 */
+	private final GarbageCollectorMXBean[] collectors = ManagementFactory.getGarbageCollectorMXBeans().toArray(new GarbageCollectorMXBean[0]);
+	private long lastGcCount;
+	private long lastGcMs;
+	/** What reading the collectors cost the render thread, over every frame, and the longest read. */
+	private long gcReadNs;
+	private long gcReadMaxNs;
+	private long gcReads;
+	/** The collections in the first 30 s in a world, and the frames they ended in. */
+	private int joinGcFrames;
+	private long joinGcCount;
+	private long joinGcMs;
+	/** Each late frame of the first 30 s: when, how long, the render thread's CPU, the LOD's part, the drawable's wait, collections, their ms. */
+	private static final int JOIN_LATE_KEPT = 64;
+	private final long[][] joinLateFrames = new long[JOIN_LATE_KEPT][7];
 
-	private BenchDriver() { }
+	private BenchDriver() {
+		this.readCollectors();
+	}
+
+	/** The collections that ended between the last two reads of the collectors, and their ms. */
+	private final long[] gcSinceLast = new long[2];
+
+	/** Reads the collectors' totals, keeps them, and puts what came since the read before in gcSinceLast. */
+	private void readCollectors() {
+		long start = System.nanoTime();
+		long count = 0L;
+		long ms = 0L;
+		for (GarbageCollectorMXBean collector : this.collectors) {
+			count += Math.max(0L, collector.getCollectionCount());
+			ms += Math.max(0L, collector.getCollectionTime());
+		}
+		long took = System.nanoTime() - start;
+		this.gcReadNs += took;
+		this.gcReadMaxNs = Math.max(this.gcReadMaxNs, took);
+		this.gcReads++;
+		this.gcSinceLast[0] = count - this.lastGcCount;
+		this.gcSinceLast[1] = ms - this.lastGcMs;
+		this.lastGcCount = count;
+		this.lastGcMs = ms;
+	}
 
 	public static void install() {
 		BenchDriver driver = new BenchDriver();
@@ -212,8 +280,63 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		long renderCpu = renderCpuNow - this.lastRenderCpuNs;
 		this.lastRenderCpuNs = renderCpuNow;
 		long drawableWait = drawableWaitNs.getAsLong();
+		this.readCollectors();
+		long gcCount = this.gcSinceLast[0];
+		long gcMs = this.gcSinceLast[1];
 		this.stillFrames++;
 		this.stillLodCpuNs += lodCpu;
+		if (this.joinWatchStartNs >= 0L) {
+			long frame = nowNs - this.lastFrameNs;
+			this.joinFrames++;
+			if (gcCount > 0L) {
+				this.joinGcFrames++;
+				this.joinGcCount += gcCount;
+				this.joinGcMs += gcMs;
+			}
+			if (frame > 16_667_000L) {
+				if (this.joinLate < JOIN_LATE_KEPT) {
+					long[] late = this.joinLateFrames[this.joinLate];
+					late[0] = nowNs - this.joinWatchStartNs;
+					late[1] = frame;
+					late[2] = renderCpu;
+					late[3] = lodCpu;
+					late[4] = drawableWait;
+					late[5] = gcCount;
+					late[6] = gcMs;
+				}
+				this.joinLate++;
+			}
+			if (frame > this.joinLongestNs) {
+				this.joinLongestNs = frame;
+				this.joinLongestAtNs = nowNs - this.joinWatchStartNs;
+			}
+			this.joinLodCpuMaxNs = Math.max(this.joinLodCpuMaxNs, lodCpu);
+			if (nowNs - this.joinWatchStartNs >= JOIN_WATCH_NS) {
+				Olivine.LOG.info("The first {} s in the world: {} frames, {} over 16.7 ms, the longest {} ms at {} s; the LOD's longest on the render thread {} us",
+					JOIN_WATCH_NS / 1_000_000_000L, this.joinFrames, this.joinLate, String.format("%.2f", this.joinLongestNs / 1e6),
+					String.format("%.1f", this.joinLongestAtNs / 1e9), this.joinLodCpuMaxNs / 1000L);
+				this.logJoinLateFrames();
+				this.joinWatchStartNs = -1L;
+			}
+		}
+		if (this.changeStartNs >= 0L) {
+			long frame = nowNs - this.lastFrameNs;
+			this.changeFrames++;
+			if (frame > 16_667_000L) {
+				this.changeLate++;
+			}
+			if (frame > this.changeLongestNs) {
+				this.changeLongestNs = frame;
+				this.changeLongestAtNs = nowNs - this.changeStartNs;
+				this.changeLongestCpuNs = renderCpu;
+				this.changeLongestLodNs = lodCpu;
+				this.changeLongestDrawableNs = drawableWait;
+			}
+			this.changeLodCpuMaxNs = Math.max(this.changeLodCpuMaxNs, lodCpu);
+			if (nowNs - this.changeStartNs >= JOIN_WATCH_NS) {
+				this.endChangeWatch(nowNs);
+			}
+		}
 		if (this.phase == Phase.FLY) {
 			Minecraft mc = Minecraft.getInstance();
 			this.log.add(
@@ -233,7 +356,15 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 				drawableWait,
 				capture);
 			lodCapCounts.accept(this.lodValues);
+			lodRamCounts.accept(this.lodValues);
+			Runtime runtime = Runtime.getRuntime();
+			long committed = runtime.totalMemory();
+			this.lodValues[14] = committed - runtime.freeMemory();
+			this.lodValues[15] = committed;
+			this.lodValues[16] = gcCount;
+			this.lodValues[17] = gcMs;
 			this.log.setLod(this.lodValues);
+			this.log.setDisk(lodDiskBytes.getAsLong());
 			frameIndexSink.accept(this.log.count());
 		}
 		this.lastFrameNs = nowNs;
@@ -368,6 +499,52 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.to(Phase.ENTERING);
 	}
 
+	/** What the late frames of the first 30 s in a world were made of, one line each, and the collections in that time. */
+	private void logJoinLateFrames() {
+		int withGc = 0;
+		for (int i = 0; i < Math.min(this.joinLate, JOIN_LATE_KEPT); i++) {
+			long[] late = this.joinLateFrames[i];
+			if (late[5] > 0L) {
+				withGc++;
+			}
+			Olivine.LOG.info("Late frame {} of the first 30 s: at {} s, {} ms; render thread CPU {} us, the LOD {} us, drawable wait {} us; collections {}, {} ms",
+				i + 1, String.format("%.2f", late[0] / 1e9), String.format("%.2f", late[1] / 1e6), late[2] / 1000L, late[3] / 1000L,
+				late[4] / 1000L, late[5], late[6]);
+		}
+		Olivine.LOG.info("The first 30 s in the world: {} collections in {} frames, {} ms by the collectors; {} of the {} late frames had one. "
+				+ "Reading the collectors took {} ns a frame on average, {} us at most",
+			this.joinGcCount, this.joinGcFrames, this.joinGcMs, withGc, this.joinLate,
+			this.gcReads == 0L ? 0L : this.gcReadNs / this.gcReads, this.gcReadMaxNs / 1000L);
+		Runtime runtime = Runtime.getRuntime();
+		Olivine.LOG.info("After the first 30 s in the world: the process's footprint {} MB, the Java heap {} MB used of {} MB committed, Metal {} MB",
+			this.memory.footprintBytes() >> 20, (runtime.totalMemory() - runtime.freeMemory()) >> 20, runtime.totalMemory() >> 20,
+			metalBytes.getAsLong() >> 20);
+	}
+
+	/** Starts counting the frames of a change of world, and ends the count of the one before. */
+	private void startChangeWatch(String name) {
+		long now = System.nanoTime();
+		if (this.changeStartNs >= 0L) {
+			this.endChangeWatch(now);
+		}
+		this.changeStartNs = now;
+		this.changeName = name;
+		this.changeFrames = 0;
+		this.changeLate = 0;
+		this.changeLongestNs = 0L;
+		this.changeLongestAtNs = 0L;
+		this.changeLodCpuMaxNs = 0L;
+	}
+
+	private void endChangeWatch(long now) {
+		Olivine.LOG.info("After the change at stop {}: {} frames in {} s, {} over 16.7 ms, the longest {} ms at {} s (render thread CPU {} us, "
+				+ "the LOD's part {} us, drawable wait {} us); the LOD's longest on the render thread {} us",
+			this.changeName, this.changeFrames, String.format("%.1f", (now - this.changeStartNs) / 1e9), this.changeLate,
+			String.format("%.2f", this.changeLongestNs / 1e6), String.format("%.1f", this.changeLongestAtNs / 1e9), this.changeLongestCpuNs / 1000L,
+			this.changeLongestLodNs / 1000L, this.changeLongestDrawableNs / 1000L, this.changeLodCpuMaxNs / 1000L);
+		this.changeStartNs = -1L;
+	}
+
 	private void entering(Minecraft mc) {
 		if (this.phaseTicks > ENTER_TIMEOUT_TICKS) {
 			this.fail(mc, "the world did not load; screen=" + mc.gui.screen());
@@ -378,6 +555,14 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 		LocalPlayer player = mc.player;
 		Olivine.LOG.info("Entered the world at {} {} {}", player.getX(), player.getY(), player.getZ());
+		this.joinWatchStartNs = System.nanoTime();
+		this.joinFrames = 0;
+		this.joinLate = 0;
+		this.joinLongestNs = 0L;
+		this.joinLodCpuMaxNs = 0L;
+		this.joinGcFrames = 0;
+		this.joinGcCount = 0L;
+		this.joinGcMs = 0L;
 		if (this.reentering) {
 			// Back in the world a stop left: the stops go on after it.
 			this.reentering = false;
@@ -478,6 +663,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 
 	private void takeShots(Minecraft mc) {
 		if (this.stopIndex >= this.stops.size()) {
+			if (this.changeStartNs >= 0L) {
+				this.endChangeWatch(System.nanoTime());
+			}
 			Olivine.LOG.info("BENCH SHOTS DONE: {} screenshots, {} put off to the end of their frame",
 				this.stops.size(), LateScreenshots.putOffCount());
 			this.to(Phase.FINISHING);
@@ -512,6 +700,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		this.afterSettleTicks++;
 		if (stop.leave()) {
 			Olivine.LOG.info("Stop {}: leaving the world", stop.name());
+			this.startChangeWatch(stop.name());
 			lodLog.run();
 			mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
 			this.to(Phase.LEFT);
@@ -526,6 +715,9 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			}
 			if (stop.commands().length > 0) {
 				Olivine.LOG.info("Stop {}: running {} commands", stop.name(), stop.commands().length);
+				if (String.join(" ", stop.commands()).contains("execute in ")) {
+					this.startChangeWatch(stop.name());
+				}
 				this.runServerCommands(mc, stop.commands());
 			}
 		}
@@ -712,6 +904,13 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 			.map(c -> c.getMetadata().getVersion().getFriendlyString()).orElse("?"));
 		header.put("java", Runtime.version().toString());
 		header.put("max_heap_bytes", Long.toString(Runtime.getRuntime().maxMemory()));
+		StringBuilder collectorNames = new StringBuilder();
+		for (GarbageCollectorMXBean collector : this.collectors) {
+			collectorNames.append(collectorNames.isEmpty() ? "" : ";").append(collector.getName());
+		}
+		header.put("collectors", collectorNames.toString());
+		header.put("collectors_read", "mean_ns=" + (this.gcReads == 0L ? 0L : this.gcReadNs / this.gcReads) + " max_ns=" + this.gcReadMaxNs
+			+ " reads=" + this.gcReads);
 		header.put("backend", device.backendName());
 		header.put("gpu", device.name());
 		header.put("driver", device.driverInfo());
@@ -727,6 +926,8 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		header.put("warmup_ticks", Integer.toString(Route.WARMUP_TICKS));
 		header.put("measured_ticks", Integer.toString(Route.MEASURED_TICKS));
 		header.put("prelap", BenchConfig.PRELAP ? "one lap at " + PRELAP_SPEED + "x" : "none");
+		// Whether the play began with the LOD's files of an earlier play, which the launcher empties unless asked not to.
+		header.put("lod_store_at_start", System.getProperty("olivine.bench.store", "not said"));
 		header.putAll(rendererInfo.get());
 		long[][] queue = queueGpuNsByFrame.get();
 		if (queue != null) {
@@ -742,7 +943,7 @@ public final class BenchDriver implements ClientTickEvents.EndTick, FrameHooks.F
 		}
 		Path out = mc.gameDirectory.toPath().resolve(BenchConfig.OUT);
 		try {
-			this.log.write(out, header, lodGpuNsByFrame.get(), queue == null ? null : queue[0], queue == null ? null : queue[1], 0L);
+			this.log.write(out, header, lodGpuNsByFrame.get(), queue == null ? null : queue[0], queue == null ? null : queue[1]);
 			Olivine.LOG.info("BENCH DONE: {} frames written to {}", this.log.count(), out);
 		} catch (Exception e) {
 			Olivine.LOG.error("BENCH FAILED: could not write " + out, e);

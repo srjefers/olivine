@@ -6,7 +6,10 @@
 #   bench/bench.sh extend [-P...]          generate around viewpoints added later
 #   bench/bench.sh shots <variant> [-P...] screenshots at the fixed viewpoints
 #   bench/bench.sh scene <name> <variant>  screenshots of a scene: platforms, end, levels, zoom,
-#                                          far, nether, strip, stripzoom, leave or still
+#                                          far, nether, strip, stripzoom, leave, still, restart
+#                                          horizon (with -Polivine.lodDir at a whole horizon)
+#                                          look (one picture from -Polivine.bench.pose=x,y,z,yaw,pitch),
+#                                          change or hops (changes of world), join (35 s after joining)
 #   bench/bench.sh run <variant> [-P...]   one measured flight, one CSV
 #
 # A variant is baseline (nothing of Olivine's runs), lod (the LOD is on), or one
@@ -14,6 +17,10 @@
 # draw the test mesh as that many separate draws.
 #
 # Extra arguments are passed to Gradle; -Polivine.x=y reaches the game as -Dolivine.x=y.
+#
+# A flight, a scene or the viewpoints start with no LOD files of the bench world: its
+# folder run/olivine/lod/olivine-bench is deleted first. OLIVINE_STORE=keep starts
+# from the files an earlier play left. The CSV header and the .env.txt say which.
 # The world archive and the results live under run/bench/, which git ignores.
 set -e
 setopt null_glob
@@ -21,6 +28,8 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 WORLD=olivine-bench
 SAVE=$ROOT/run/saves/$WORLD
+# The LOD's files of the bench world, and nothing else, may be deleted by this script.
+STORE=$ROOT/run/olivine/lod/olivine-bench
 # OLIVINE_BENCH_ARCHIVE names another archived world, to fly in the world as it was before it was extended.
 ARCHIVE=${OLIVINE_BENCH_ARCHIVE:-$ROOT/run/bench/world}
 RESULTS=$ROOT/run/bench/results
@@ -118,6 +127,18 @@ shots|run|scene)
 	# it looks at land the game has already left. Every variant flies it.
 	[ "$mode" = run ] && props+=(-Polivine.bench.prelap=true)
 	[ -n "$scene" ] && props+=(-Polivine.bench.scene=$scene)
+	if [ "${OLIVINE_STORE:-empty}" = keep ]; then
+		store_state=kept
+	else
+		# Only the bench world's own folder of LOD files, by its exact path, and only a real folder.
+		[ "$STORE" = "$ROOT/run/olivine/lod/olivine-bench" ] || { echo "refusing to delete $STORE"; exit 1; }
+		if [ -e "$STORE" ] || [ -L "$STORE" ]; then
+			{ [ -d "$STORE" ] && [ ! -L "$STORE" ]; } || { echo "$STORE is not a folder; not deleted"; exit 1; }
+			rm -rf "$STORE"
+		fi
+		store_state=empty
+	fi
+	props+=(-Polivine.bench.store=$store_state)
 	rsync -a --delete "$ARCHIVE/" "$SAVE/"
 	before=$(count_chunks "$SAVE")
 	out=bench/results/$stamp-$variant.csv
@@ -128,6 +149,7 @@ shots|run|scene)
 		pmset -g | grep -E 'lowpowermode|powermode' || true
 		system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Resolution|Refresh|ProMotion|UI Looks like' || true
 		"$JAVA_HOME/bin/java" -version 2>&1 | head -1
+		echo "lod store at start: $store_state, $( [ -d "$STORE" ] && du -sk "$STORE" | cut -f1 || echo 0) KB"
 	} > "$RESULTS/$stamp-$variant.env.txt" 2>&1
 	game "$RESULTS/$stamp-$variant.log" -Polivine.bench.mode=$mode -Polivine.bench.variant=$variant \
 		-Polivine.bench.world=$WORLD -Polivine.bench.out=$out "${props[@]}" "$@"

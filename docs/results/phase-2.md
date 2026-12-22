@@ -1146,3 +1146,10 @@ The phase's other criteria are judged in the table above. The phase is ready for
 - The checks of the debug build: `20261217-002204-lod-s7debug` and the trial `20261217-002317-lod-s7trial`.
 
 The logs and raw files are in `run/bench/results/`, which Git ignores. The clock reader's readings were in the session's scratch folder and are not kept.
+
+### After the session: your answers, 2026-12-22
+
+- **The GPU limit is judged at the GPU's top clock.** You took option 1 of the judgement above: the pass's own time, its cycles from the clock read beside the flight, over the top step. At the default, over the benchmark's land, that is 0.37 to 0.44 ms at the median and 0.47 to 0.56 ms at p99 against the gate of 0.5 ms: met at the median, at the gate at p99. Both are worked out from the clock read beside the flights; nothing has measured the pass with the GPU at its top step, and the nearest measured figure is 0.56 ms with the load holding the GPU at 1,243 MHz. You said you want to see what the figure at the top clock comes to, and that the judgement can be corrected later if it proves wrong. It is row 20 of the open decisions in PLAN.md.
+- **Pull request 6 is merged.** You merged it into `develop` the same day. With the merge and that answer the phase is taken as closed.
+- **Not said, and assumed until you say:** the spyglass stays as built, though at the top clock its pass is 1.6 to 1.8 times the gate; the gap that the rule for trees opens is not closed now; and the factor of 6 to a base M1 stays. The first two are in STATUS.md, "Yours to say".
+- **What it leaves to do.** The benchmark does not read the GPU's clock: the reader is a program outside the repository. Until the benchmark has it, a figure at the top clock is worked out and not measured. It is in STATUS.md, "Carried over".
