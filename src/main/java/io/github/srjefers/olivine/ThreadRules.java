@@ -20,6 +20,11 @@ public final class ThreadRules {
 		renderThread = Thread.currentThread();
 	}
 
+	/** Whether this is the render thread; false before the first frame. */
+	public static boolean isRenderThread() {
+		return Thread.currentThread() == renderThread;
+	}
+
 	/** For disk access, waiting, and anything else that may take long. */
 	public static void offRenderThread(String what) {
 		if (DEBUG && Thread.currentThread() == renderThread) {

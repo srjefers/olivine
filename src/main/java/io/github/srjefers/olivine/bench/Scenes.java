@@ -1,5 +1,6 @@
 package io.github.srjefers.olivine.bench;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -18,6 +19,14 @@ final class Scenes {
 		return switch (scene) {
 			case "platforms" -> platforms();
 			case "end" -> end();
+			case "levels" -> levels();
+			case "zoom" -> zoom();
+			case "far" -> far();
+			case "nether" -> nether();
+			case "strip" -> strip();
+			case "stripzoom" -> stripZoom();
+			case "leave" -> leave();
+			case "still" -> still();
 			default -> List.of();
 		};
 	}
@@ -41,6 +50,173 @@ final class Scenes {
 			new BenchDriver.Stop("platforms-east", new Route.Pose(470.5, 90.0, -640.5, 75.0F, -8.0F), true),
 			// From just over the water, looking up at the high one.
 			new BenchDriver.Stop("platforms-low", new Route.Pose(448.5, 66.0, -664.5, 79.0F, -14.0F), true));
+	}
+
+	/**
+	 * A third of the benchmark's route, to see the levels of the LOD one
+	 * behind the other. The stops walk the circle from its start, 134 blocks
+	 * at a time, until the land is as far from the start as the game's far
+	 * plane, so the LOD has all of it. The shots then look along that land
+	 * from where the walk began.
+	 */
+	private static List<BenchDriver.Stop> levels() {
+		List<BenchDriver.Stop> stops = walk();
+		// From the route's own height, along the land that was walked.
+		stops.add(new BenchDriver.Stop("levels-along", new Route.Pose(640.0, 160.0, 0.0, 25.0F, 10.0F), true));
+		// From higher up, looking down on it.
+		stops.add(new BenchDriver.Stop("levels-high", new Route.Pose(640.0, 300.0, 0.0, 27.0F, 22.0F), true));
+		// From 30 blocks over the ground, which is 69 high here, with the land's outline against the sky.
+		stops.add(new BenchDriver.Stop("levels-low", new Route.Pose(640.0, 100.0, 0.0, 25.0F, 2.0F), true));
+		return stops;
+	}
+
+	/** The walk of the scene levels: a third of the route, so that the LOD has the land along it. */
+	private static List<BenchDriver.Stop> walk() {
+		List<BenchDriver.Stop> stops = new ArrayList<>();
+		for (int degrees = 0; degrees <= 108; degrees += 12) {
+			stops.add(new BenchDriver.Stop("walk-" + degrees, Route.at(degrees * Route.LOOP_TICKS / 360), false));
+		}
+		return stops;
+	}
+
+	/**
+	 * The land of the scene levels, looked at through a spyglass, which
+	 * shows it about eleven times larger. A spectator cannot use an item,
+	 * so the player goes to creative mode first and is handed one. The first
+	 * shot looks at land 450 to 1,000 blocks away and the second at land
+	 * from 570 blocks to the edge of what was walked; one more is taken from
+	 * the same place without the spyglass.
+	 */
+	private static List<BenchDriver.Stop> zoom() {
+		List<BenchDriver.Stop> stops = walk();
+		Route.Pose near = new Route.Pose(640.0, 160.0, 0.0, 25.0F, 8.0F);
+		stops.add(new BenchDriver.Stop("hands", near, false,
+			"gamemode creative @a", "item replace entity @a weapon.mainhand with minecraft:spyglass"));
+		stops.add(new BenchDriver.Stop("zoom-near", near, true, true));
+		stops.add(new BenchDriver.Stop("zoom-far", new Route.Pose(640.0, 160.0, 0.0, 25.0F, 6.0F), true, true));
+		stops.add(new BenchDriver.Stop("zoom-none", near, true));
+		return stops;
+	}
+
+	/**
+	 * What reads the game's far plane besides the camera: the hand's
+	 * projection and the wall of the world border. The hand is drawn for a
+	 * player who is not a spectator and has the HUD on, so the player goes to
+	 * creative mode, is handed a tool, and the HUD is shown for that one
+	 * picture. The border is then drawn in to 20 blocks east of the camera;
+	 * its wall shows only from that near. One picture looks along the wall
+	 * at the land behind it, and one up it.
+	 */
+	private static List<BenchDriver.Stop> far() {
+		List<BenchDriver.Stop> stops = walk();
+		Route.Pose along = new Route.Pose(640.0, 160.0, 0.0, 25.0F, 10.0F);
+		stops.add(new BenchDriver.Stop("hands", along, false,
+			"gamemode creative @a", "item replace entity @a weapon.mainhand with minecraft:diamond_pickaxe"));
+		stops.add(new BenchDriver.Stop("far-hand", along, true).withHud());
+		stops.add(new BenchDriver.Stop("border", along, false, "worldborder center 0 0", "worldborder set 1320"));
+		stops.add(new BenchDriver.Stop("far-border", new Route.Pose(640.0, 160.0, 0.0, -20.0F, 10.0F), true));
+		stops.add(new BenchDriver.Stop("far-border-up", new Route.Pose(640.0, 160.0, 0.0, -90.0F, -80.0F), true));
+		return stops;
+	}
+
+	/**
+	 * The Nether, which the LOD does not cover. The first picture is taken
+	 * in the Overworld, where the LOD is drawn and the far plane is moved
+	 * out; the log of the second shows where the far plane is once it is
+	 * not.
+	 */
+	private static List<BenchDriver.Stop> nether() {
+		return List.of(
+			new BenchDriver.Stop("overworld", Route.at(0), true),
+			new BenchDriver.Stop("to-the-nether", Route.at(0), false,
+				"execute in minecraft:the_nether run tp @a 80.5 100 0.5"),
+			new BenchDriver.Stop("nether", new Route.Pose(80.5, 100.0, 0.5, 0.0F, 10.0F), true));
+	}
+
+	/**
+	 * Leaving the world and coming back to it. The LOD is looked at from the
+	 * route's start, the world is left for the title screen, where the log
+	 * has the Metal memory once a second, and the same world is opened again
+	 * and looked at from the same place. With the lap before the stops, the
+	 * LOD holds the land of the whole route when the world is left.
+	 */
+	private static List<BenchDriver.Stop> leave() {
+		return List.of(
+			new BenchDriver.Stop("before", Route.at(0), true),
+			BenchDriver.Stop.leaving("leave", Route.at(0)),
+			new BenchDriver.Stop("after", Route.at(0), true));
+	}
+
+	/**
+	 * A picture at the route's start, two minutes standing there, and the
+	 * same picture again. With a small VRAM cap the counts written while the
+	 * camera stands show whether meshes are dropped and asked for again
+	 * without end. Played after the lap, so the whole route is held.
+	 */
+	private static List<BenchDriver.Stop> still() {
+		// Where the route starts, or with -Dolivine.bench.stillTick=n where the lap's camera is at tick n of it.
+		Route.Pose pose = Route.at(Integer.getInteger("olivine.bench.stillTick", 0));
+		return List.of(
+			new BenchDriver.Stop("view", pose, true),
+			BenchDriver.Stop.standing("still", pose, 120),
+			new BenchDriver.Stop("after", pose, true));
+	}
+
+	/** The strip ends this far east. The land ends at about x 4,740, and the sea beyond it is walked for a little. */
+	private static final int STRIP_END = 4864;
+
+	/**
+	 * A strip of land some 4,200 blocks long and 370 to 480 wide, due east
+	 * of the route's start, so that there is land out to where the LOD
+	 * ends. From the start: a spruce wood, a frozen sea with ice spikes, a
+	 * snowy rise with trees between 1,000 and 1,600 blocks, more ice, and
+	 * green hills of 100 to 180 blocks between 3,200 and 3,900. The stops
+	 * are 192 blocks apart and are only passed through. `bench/bench.sh
+	 * extend -Polivine.bench.scene=strip` generates its chunks in the
+	 * archived world, once.
+	 */
+	private static List<BenchDriver.Stop> stripWalk() {
+		List<BenchDriver.Stop> stops = new ArrayList<>();
+		for (int x = 640; x <= STRIP_END; x += 192) {
+			stops.add(BenchDriver.Stop.passing("strip-" + x, new Route.Pose(x, 160.0, 0.0, -90.0F, 10.0F)));
+		}
+		return stops;
+	}
+
+	/**
+	 * The strip, looked at from four places, all under the clouds. The walk
+	 * ends in the east, so the first picture is taken there, from over the
+	 * hills and back along the strip. The next two look west from over the
+	 * ice: from 1,300 to 1,900 blocks short of the wood on the snowy rise,
+	 * and from 550 to 1,150 short of it. The other three look east from
+	 * where the walk began: from the route's height, from just under the
+	 * clouds and from 30 blocks over the ground.
+	 */
+	private static List<BenchDriver.Stop> strip() {
+		List<BenchDriver.Stop> stops = stripWalk();
+		stops.add(new BenchDriver.Stop("strip-west", new Route.Pose(4416.5, 185.0, 0.5, 90.0F, 6.0F), true));
+		stops.add(new BenchDriver.Stop("strip-far", new Route.Pose(3456.5, 170.0, 0.5, 90.0F, 4.0F), true));
+		stops.add(new BenchDriver.Stop("strip-mid", new Route.Pose(2752.5, 160.0, 0.5, 90.0F, 5.0F), true));
+		stops.add(new BenchDriver.Stop("strip-along", new Route.Pose(640.0, 160.0, 0.0, -90.0F, 6.0F), true));
+		stops.add(new BenchDriver.Stop("strip-high", new Route.Pose(640.0, 185.0, 0.0, -90.0F, 5.0F), true));
+		stops.add(new BenchDriver.Stop("strip-low", new Route.Pose(640.0, 100.0, 0.0, -90.0F, 1.0F), true));
+		return stops;
+	}
+
+	/**
+	 * The strip through a spyglass, from where its walk began: first the
+	 * hills at its far end, then the snowy rise, then the same view as the
+	 * first without the spyglass.
+	 */
+	private static List<BenchDriver.Stop> stripZoom() {
+		List<BenchDriver.Stop> stops = stripWalk();
+		Route.Pose hills = new Route.Pose(640.0, 160.0, 0.0, -90.0F, 1.0F);
+		stops.add(new BenchDriver.Stop("hands", hills, false,
+			"gamemode creative @a", "item replace entity @a weapon.mainhand with minecraft:spyglass"));
+		stops.add(new BenchDriver.Stop("stripzoom-hills", hills, true, true));
+		stops.add(new BenchDriver.Stop("stripzoom-rise", new Route.Pose(640.0, 160.0, 0.0, -90.0F, 4.0F), true, true));
+		stops.add(new BenchDriver.Stop("stripzoom-none", hills, true));
+		return stops;
 	}
 
 	/**
